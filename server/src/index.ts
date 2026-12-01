@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import { PrismaClient } from '@prisma/client';
 import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
 import multer from 'multer';
-import { mkdirSync, existsSync, unlinkSync, readFileSync } from 'fs';
+import { mkdirSync, existsSync, unlinkSync, readFileSync, readdirSync } from 'fs';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import nodemailer from 'nodemailer';
@@ -4837,6 +4837,26 @@ app.delete('/api/stories/:id', authenticateToken, async (req: any, res: Response
 const frontendPath = NODE_ENV === 'production'
   ? path.join(__dirname, '../public')
   : path.join(__dirname, '../../dist');
+
+// Modelos de recorte de ropa (MediaPipe, Apache 2.0) con un nombre fijo para la app Android.
+// La web los empaqueta con un nombre con huella (assets/<modelo>-<hash>.tflite); aquí se busca el actual.
+const MODEL_FILES = new Set(['selfie_multiclass_256x256', 'magic_touch']);
+const modelPathCache = new Map<string, string>();
+app.get('/models/:name', (req: Request, res: Response) => {
+  const base = String(req.params.name || '').replace(/\.tflite$/, '');
+  if (!MODEL_FILES.has(base)) return res.status(404).end();
+  let file = modelPathCache.get(base);
+  if (!file || !existsSync(file)) {
+    const dir = path.join(frontendPath, 'assets');
+    const found = existsSync(dir) ? readdirSync(dir).find(f => f.startsWith(`${base}-`) && f.endsWith('.tflite')) : undefined;
+    if (!found) return res.status(404).end();
+    file = path.join(dir, found);
+    modelPathCache.set(base, file);
+  }
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Cache-Control', 'public, max-age=604800');
+  res.sendFile(file);
+});
 
 if (NODE_ENV === 'production') {
   app.use(express.static(frontendPath, {
