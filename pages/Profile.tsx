@@ -675,17 +675,6 @@ const Profile: React.FC<ProfileProps> = ({ user, plannerEntries, looks, onUpdate
             <Headline text="Mi *perfil*" className="text-4xl mb-1" />
           </div>
           <div className="flex gap-2">
-            {/* Panel de administración: solo cuentas con permiso concedido en el servidor */}
-            {user.isAdmin && !editing && (
-              <button
-                onClick={() => onNavigate('admin')}
-                aria-label="Abrir el panel de administración"
-                className="h-11 px-4 flex items-center gap-2 rounded-full bg-[var(--ink,#0B0B0F)] text-white text-sm font-bold shadow-sm hover:opacity-90 transition"
-              >
-                <Shield size={18} />
-                Panel
-              </button>
-            )}
             {editing ? (
               <>
                 <button
@@ -796,6 +785,17 @@ const Profile: React.FC<ProfileProps> = ({ user, plannerEntries, looks, onUpdate
               <p className="text-[10.5px] text-gray-500 mt-2">Seguidos</p>
             </button>
           </div>
+
+          {/* Panel de administración: botón ancho y bien visible (solo cuentas con permiso concedido en el servidor) */}
+          {user.isAdmin && !editing && (
+            <button
+              onClick={() => onNavigate('admin')}
+              className="mt-4 w-full h-14 flex items-center justify-center gap-2 rounded-full bg-[var(--ink,#0B0B0F)] text-white text-base font-bold shadow-sm hover:opacity-90 active:scale-[0.98] transition"
+            >
+              <Shield size={20} />
+              Panel de administración
+            </button>
+          )}
 
           {/* Full Body Avatar */}
           <div className="mt-6 border-t border-gray-100 pt-6 animate-fade-in-up">

@@ -137,9 +137,52 @@ export async function exportCanvas(
   return c.toDataURL('image/png')
 }
 
-export async function removeBg(url: string): Promise<string> {
+// Recortes ya hechos en esta sesión: volver a probarse una prenda es instantáneo
+const cutCache = new Map<string, Promise<string>>()
+
+/** Sustituye el recorte guardado de una prenda (tras retocarla) para que no se vuelva a calcular. */
+export function setCut(url: string, dataUrl: string) {
+  cutCache.set(url, Promise.resolve(dataUrl))
+}
+
+/**
+ * Lo que necesita «Retocar» en el probador: la foto original y la prenda recortada, las dos del mismo tamaño.
+ */
+export async function prepareRetouch(url: string): Promise<{ source: string; cutout: string }> {
+  try {
+    const { wornClothesForRetouch } = await import('./clothesSegmenter')
+    const worn = await wornClothesForRetouch(url)
+    if (worn) return worn
+    const { cutoutObject } = await import('./objectSegmenter')
+    const obj = await cutoutObject(url)
+    if (obj) return { source: obj.source, cutout: obj.cutout }
+  } catch { /* sin modelo: recorte de siempre */ }
+  const img = await loadImg(url)
+  const s = Math.min(1, 900 / Math.max(img.naturalWidth, img.naturalHeight))
+  const w = Math.round(img.naturalWidth * s), h = Math.round(img.naturalHeight * s)
+  const c = document.createElement('canvas')
+  c.width = w; c.height = h
+  c.getContext('2d')!.drawImage(img, 0, 0, w, h)
+  const source = c.toDataURL('image/png')
   const { removeBackground } = await import('./garmentProcessor')
-  return removeBackground(url)
+  const cutout = await removeBackground(url, { maxSize: 900, autoCrop: false, smartClothes: false })
+  const dims = await loadImg(cutout).then(i => [i.naturalWidth, i.naturalHeight])
+  // Si la prenda ya venía sin fondo, el recorte sale ajustado: se retoca sobre la propia imagen
+  return dims[0] === w && dims[1] === h ? { source, cutout } : { source, cutout: source }
+}
+
+export async function removeBg(url: string): Promise<string> {
+  const hit = cutCache.get(url)
+  if (hit) return hit
+  const job = (async () => {
+    const { removeBackground } = await import('./garmentProcessor')
+    // 900 px bastan para el probador y el recorte va mucho más rápido que a 1200
+    return removeBackground(url, { maxSize: 900 })
+  })()
+  cutCache.set(url, job)
+  job.catch(() => cutCache.delete(url))
+  if (cutCache.size > 40) cutCache.delete(cutCache.keys().next().value!)
+  return job
 }
 
 export function getImageNaturalSize(url: string): Promise<{ w: number; h: number }> {

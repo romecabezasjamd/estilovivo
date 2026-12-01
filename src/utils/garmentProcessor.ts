@@ -1,8 +1,12 @@
+import { cleanMask, closeHoles } from './clothesRegions'
+
 export interface ProcessOptions {
   tolerance?: number
   featherRadius?: number
   autoCrop?: boolean
   maxSize?: number
+  /** Si la foto es de una persona vestida, recorta solo la ropa con el modelo de MediaPipe (por defecto sí). */
+  smartClothes?: boolean
 }
 
 export interface PreparedGarmentFile {
@@ -142,8 +146,14 @@ function dilate(mask: Uint8ClampedArray, w: number, h: number, r: number): Uint8
   return out
 }
 
+// Pesos del suavizado 5×5 (se calculan una vez, no en cada píxel)
+const KERNEL = Array.from({ length: 25 }, (_, k) => { const dx = (k % 5) - 2, dy = Math.floor(k / 5) - 2; return Math.exp(-(dx * dx + dy * dy) / 2) })
+
 function gaussianFeather(mask: Uint8ClampedArray, w: number, h: number, radius: number): Uint8ClampedArray {
   if (radius <= 0) return mask
+  // Con la tarjeta gráfica (filtro de lienzo) es casi instantáneo; si no hay, se calcula a mano
+  const gpu = featherOnCanvas(mask, w, h, radius)
+  if (gpu) return gpu
   const passes = Math.max(1, Math.ceil(radius / 2))
   let out = new Uint8ClampedArray(mask)
   for (let p = 0; p < passes; p++) {
@@ -152,14 +162,14 @@ function gaussianFeather(mask: Uint8ClampedArray, w: number, h: number, radius: 
       for (let x = 0; x < w; x++) {
         let sum = 0, weight = 0
         for (let dy = -2; dy <= 2; dy++) {
+          const ny = y + dy
+          if (ny < 0 || ny >= h) continue
           for (let dx = -2; dx <= 2; dx++) {
-            const nx = x + dx, ny = y + dy
-            if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
-              const d = Math.sqrt(dx * dx + dy * dy)
-              const w2 = Math.exp(-d * d / 2)
-              sum += tmp[ny * w + nx] * w2
-              weight += w2
-            }
+            const nx = x + dx
+            if (nx < 0 || nx >= w) continue
+            const k = KERNEL[(dy + 2) * 5 + dx + 2]
+            sum += tmp[ny * w + nx] * k
+            weight += k
           }
         }
         out[y * w + x] = Math.round(sum / weight)
@@ -167,6 +177,29 @@ function gaussianFeather(mask: Uint8ClampedArray, w: number, h: number, radius: 
     }
   }
   return out
+}
+
+function featherOnCanvas(mask: Uint8ClampedArray, w: number, h: number, radius: number): Uint8ClampedArray | null {
+  try {
+    const src = document.createElement('canvas')
+    src.width = w; src.height = h
+    const sctx = src.getContext('2d')
+    const dst = document.createElement('canvas')
+    dst.width = w; dst.height = h
+    const dctx = dst.getContext('2d', { willReadFrequently: true })
+    if (!sctx || !dctx || typeof (dctx as any).filter !== 'string') return null
+    const img = sctx.createImageData(w, h)
+    for (let i = 0; i < w * h; i++) img.data[i * 4 + 3] = mask[i]
+    sctx.putImageData(img, 0, 0)
+    dctx.filter = `blur(${Math.max(0.5, radius / 2)}px)`
+    dctx.drawImage(src, 0, 0)
+    const d = dctx.getImageData(0, 0, w, h).data
+    const out = new Uint8ClampedArray(w * h)
+    for (let i = 0; i < w * h; i++) out[i] = d[i * 4 + 3]
+    return out
+  } catch {
+    return null
+  }
 }
 
 function contentBounds(mask: Uint8ClampedArray, w: number, h: number, threshold = 30): { x: number; y: number; w: number; h: number } | null {
@@ -275,6 +308,36 @@ export async function removeBackground(imageUrl: string, options: ProcessOptions
     }
   }
 
+  // Foto con la ropa puesta (selfie en el espejo, foto de modelo…): solo la ropa, sin fondo, cara ni piel
+  if (options.smartClothes !== false && typeof WebAssembly !== 'undefined') {
+    try {
+      const { cutoutWornClothes } = await import('./clothesSegmenter')
+      // Si tardara demasiado (móvil lento, sin conexión para descargar el modelo…), se sigue con el recorte de siempre
+      const smart = await Promise.race([
+        cutoutWornClothes(imageUrl),
+        new Promise<null>(r => setTimeout(() => r(null), 8000)),
+      ])
+      if (smart) return smart
+    } catch (e) {
+      console.warn('Recorte inteligente no disponible; se usa el recorte de fondo', e)
+    }
+  }
+
+  // Prenda suelta (sobre la cama, en una percha…): Magic Touch separa el objeto del centro aunque sea del mismo
+  // color que el fondo. Si no sale nada razonable, se usa el recorte por colores de siempre.
+  if (options.smartClothes !== false && typeof WebAssembly !== 'undefined') {
+    try {
+      const { cutoutObject } = await import('./objectSegmenter')
+      const obj = await Promise.race([
+        cutoutObject(imageUrl, 0.5, 0.5, maxSize),
+        new Promise<null>(r => setTimeout(() => r(null), 8000)),
+      ])
+      if (obj) return autoCrop ? obj.dataUrl : obj.cutout
+    } catch (e) {
+      console.warn('Recorte de objeto no disponible; se usa el recorte por colores', e)
+    }
+  }
+
   const bg = dominantColor(sampleEdges(id.data, w, h))
   let mask = buildMask(id.data, w, h, bg, tolerance)
   floodBG(mask, w, h)
@@ -300,6 +363,16 @@ export async function removeBackground(imageUrl: string, options: ProcessOptions
         mask[i] = Math.max(mask[i], edgeMask[i])
       }
     }
+  }
+
+  // Prenda entera, no «rasgada»: se quitan las motas sueltas y se rellenan los huecos cerrados de dentro
+  // (una camiseta blanca sobre fondo blanco perdía trozos del centro)
+  {
+    const bin = new Uint8Array(w * h)
+    for (let i = 0; i < w * h; i++) bin[i] = mask[i] > 128 ? 1 : 0
+    cleanMask(bin, w, h, false, 0.02)
+    closeHoles(bin, w, h, 0.35)
+    for (let i = 0; i < w * h; i++) mask[i] = bin[i] ? 255 : 0
   }
 
   mask = erode(mask, w, h, 1)

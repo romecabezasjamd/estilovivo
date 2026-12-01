@@ -1,12 +1,16 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
-import { X, Camera, Image, RotateCcw, Save, ChevronUp, ChevronDown, SlidersHorizontal, Undo2, Redo2, Moon, Sun, ZoomIn, ZoomOut, Columns, Lock, Unlock, Download, Layers, Eye, EyeOff, GripVertical, Shirt } from 'lucide-react'
+import { X, Camera, Image, RotateCcw, Save, ChevronUp, ChevronDown, SlidersHorizontal, Undo2, Redo2, Moon, Sun, ZoomIn, ZoomOut, Columns, Lock, Unlock, Download, Layers, Eye, EyeOff, GripVertical, Shirt, Hand, Plus, ArrowLeft, Share2, FlipHorizontal2, FlipVertical2, Trash2, Copy, Link2, Star, Brush, Check } from 'lucide-react'
 import type { Garment } from '../types'
-import { removeBg, exportCanvas, type GarmentTransform, type ExportResolution } from '../src/utils/tryOnEngine'
+import { removeBg, exportCanvas, prepareRetouch, setCut, type GarmentTransform, type ExportResolution } from '../src/utils/tryOnEngine'
+const GarmentRetouch = React.lazy(() => import('../components/GarmentRetouch'))
 import { detectBodyPose, smartAutoPlace, type BodyPose } from '../src/utils/poseDetection'
 import { pickPhoto, type CameraSource } from '../src/utils/cameraPhoto'
 import { successImpact, errorImpact } from '../src/utils/haptic'
 import { requestReview } from '../src/utils/review'
 import PoseGuide from '../components/PoseGuide'
+import ConfettiOverlay from '../components/ConfettiOverlay'
+import { makeLookStory, themeAccent } from '../src/utils/lookStory'
+import { GARMENT_CATEGORIES, categoryOf } from '../src/utils/garmentCategories'
 import OutfitIdeasModal from '../components/OutfitIdeasModal'
 import { api } from '../services/api'
 import { saveBodyPhoto, loadBodyPhoto, clearBodyPhoto, loadBodyPhotos, removeBodyPhoto } from '../src/utils/syncStore'
@@ -21,11 +25,8 @@ interface Layer {
   locked: boolean
 }
 
-const CATS = [
-  { k: 'all', l: 'Todo' }, { k: 'top', l: 'Top' }, { k: 'bottom', l: 'Bottom' },
-  { k: 'dress', l: 'Vestido' }, { k: 'outer', l: 'Exterior' },
-  { k: 'shoes', l: 'Zapatos' }, { k: 'acc', l: 'Accesorios' },
-]
+// Las mismas categorías que el armario
+const CATS = [{ k: 'all', l: 'Todo' }, ...GARMENT_CATEGORIES.map(c => ({ k: c.id, l: c.label }))]
 
 const OCCASIONS = [
   { k: 'casual', l: 'Casual', icon: '👟' },
@@ -51,17 +52,7 @@ const RES_OPTIONS: { k: ExportResolution; l: string; desc: string }[] = [
 ]
 
 function matchG(g: Garment, c: string) {
-  if (c === 'all') return true
-  const t = g.type.toLowerCase()
-  const m: Record<string, RegExp> = {
-    top: /top|camis|blusa|shirt|polo|sweater|jersey/,
-    bottom: /bottom|pantal|falda|short|jean|trouser/,
-    dress: /dress|vestido|enterizo/,
-    outer: /outer|chaqueta|abrigo|saco|jacket|coat/,
-    shoes: /shoe|zapat|bota|sandal|boot/,
-    acc: /accesorio|sombrero|gorra|bolso|gafas|collar/,
-  }
-  return m[c] ? m[c].test(t) : true
+  return c === 'all' || categoryOf(g.type) === c
 }
 
 function autoPos(pose: BodyPose | null, type: string, pw: number, ph: number): { x: number; y: number; w: number; h: number } {
@@ -162,7 +153,7 @@ const SelectionHandles = React.memo(({ layer, bodyDim, containerW, onHandleDown,
           style={{
             left: c.x - 12, top: c.y - 12, width: 24, height: 24,
             borderRadius: '2px', backgroundColor: 'white',
-            border: '2px solid var(--color-primary)',
+            border: '2px solid var(--color-primary, #111114)',
             cursor: c.h === 'tl' || c.h === 'br' ? 'nwse-resize' : 'nesw-resize', zIndex: 70,
           }}
         />
@@ -175,11 +166,11 @@ const SelectionHandles = React.memo(({ layer, bodyDim, containerW, onHandleDown,
           style={{
             left: e.x - 10, top: e.y - 10, width: 20, height: 20,
             borderRadius: '50%', backgroundColor: 'white',
-            border: '2px solid var(--color-primary)', cursor: e.cursor, zIndex: 70,
+            border: '2px solid var(--color-primary, #111114)', cursor: e.cursor, zIndex: 70,
           }}
         />
       ))}
-      <div className="absolute" style={{ left: -1, top: -halfH - rotLen, width: 2, height: rotLen, backgroundColor: 'var(--color-primary)', opacity: 0.7 }} />
+      <div className="absolute" style={{ left: -1, top: -halfH - rotLen, width: 2, height: rotLen, backgroundColor: 'var(--color-primary, #111114)', opacity: 0.7 }} />
       <div data-handle="rotate"
         onMouseDown={e => onHandleDown(e, 'rotate')}
         onTouchStart={e => onHandleTouch(e, 'rotate')}
@@ -187,12 +178,64 @@ const SelectionHandles = React.memo(({ layer, bodyDim, containerW, onHandleDown,
         style={{
           left: -8, top: -halfH - rotLen - 8, width: 16, height: 16,
           borderRadius: '50%', backgroundColor: 'white',
-          border: '2px solid var(--color-primary)', cursor: 'grab', zIndex: 70,
+          border: '2px solid var(--color-primary, #111114)', cursor: 'grab', zIndex: 70,
         }}
       />
     </div>
   )
 })
+
+// ── Piezas del probador: botones grandes con dibujo y nombre, para que se entienda todo de un vistazo ──
+const RoundIcon = ({ label, onClick, disabled, children }: { label: string; onClick: () => void; disabled?: boolean; children: React.ReactNode }) => (
+  <button onClick={e => { e.stopPropagation(); onClick() }} disabled={disabled} aria-label={label} title={label}
+    className="w-11 h-11 rounded-full flex items-center justify-center shadow-md disabled:opacity-30"
+    style={{ backgroundColor: 'rgba(255,255,255,0.92)', color: '#111' }}>{children}</button>
+)
+
+const MiniTool = ({ label, onClick, on, danger, children }: { label: string; onClick: () => void; on?: boolean; danger?: boolean; children: React.ReactNode }) => (
+  <button onClick={onClick} aria-label={label} aria-pressed={on}
+    className="w-14 flex flex-col items-center gap-0.5 py-1 rounded-xl"
+    style={{ color: danger ? '#ef4444' : on ? 'var(--color-primary, #111114)' : 'var(--text-primary)' }}>
+    {children}<span className="text-[10px] font-semibold">{label}</span>
+  </button>
+)
+
+const BarButton = ({ label, onClick, on, primary, disabled, children }: { label: string; onClick: () => void; on?: boolean; primary?: boolean; disabled?: boolean; children: React.ReactNode }) => (
+  <button onClick={onClick} disabled={disabled}
+    className="h-16 rounded-2xl flex flex-col items-center justify-center gap-1 text-xs font-bold disabled:opacity-40 active:scale-95 transition-transform"
+    style={primary
+      ? { backgroundColor: 'var(--color-primary, #111114)', color: 'white' }
+      : { backgroundColor: on ? 'var(--text-primary)' : 'var(--bg-secondary, #f2f2f5)', color: on ? 'var(--bg-card)' : 'var(--text-primary)', border: '1px solid var(--border-light)' }}>
+    {children}{label}
+  </button>
+)
+
+const Sheet = ({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) => (
+  <div className="absolute inset-0 z-[210] flex flex-col justify-end" style={{ backgroundColor: 'rgba(0,0,0,0.35)' }} onClick={onClose}>
+    <div className="max-h-[78%] flex flex-col rounded-t-3xl shadow-2xl animate-slide-up" style={{ backgroundColor: 'var(--bg-card)' }} onClick={e => e.stopPropagation()} role="dialog" aria-label={title}>
+      <div className="flex items-center justify-between px-5 pt-4 pb-2 shrink-0">
+        <span className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>{title}</span>
+        <button onClick={onClose} aria-label="Cerrar" className="w-9 h-9 rounded-full flex items-center justify-center" style={{ backgroundColor: 'var(--bg-secondary, #f2f2f5)' }}><X size={18} /></button>
+      </div>
+      <div className="overflow-y-auto px-5 pb-6 space-y-5">{children}</div>
+    </div>
+  </div>
+)
+
+const Section = ({ title, children }: { title: string; children: React.ReactNode }) => (
+  <div>
+    {title && <p className="text-[11px] font-bold uppercase tracking-wide mb-2" style={{ color: 'var(--text-muted)' }}>{title}</p>}
+    <div className="grid grid-cols-3 gap-2">{children}</div>
+  </div>
+)
+
+const Tile = ({ label, onClick, on, disabled, children }: { label: string; onClick: () => void; on?: boolean; disabled?: boolean; children: React.ReactNode }) => (
+  <button onClick={onClick} disabled={disabled} aria-pressed={on}
+    className="min-h-[72px] rounded-2xl flex flex-col items-center justify-center gap-1.5 px-1 text-[11px] font-semibold text-center leading-tight disabled:opacity-30 active:scale-95 transition-transform"
+    style={{ backgroundColor: on ? 'var(--color-primary, #111114)' : 'var(--bg-secondary, #f2f2f5)', color: on ? 'white' : 'var(--text-primary)' }}>
+    {children}{label}
+  </button>
+)
 
 interface LayersPanelProps {
   layers: Layer[]; active: number; isMobile: boolean
@@ -207,7 +250,7 @@ const LayersPanel = React.memo(({ layers, active, isMobile, showLayers, onToggle
   const sz = isMobile ? 32 : 24
   return (
     <>
-      <button onClick={onToggleLayers} className="w-full flex items-center justify-between py-2 px-3 rounded-xl" style={{ backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border-light)' }}>
+      <button onClick={onToggleLayers} className="w-full flex items-center justify-between py-2 px-3 rounded-xl" style={{ backgroundColor: 'var(--bg-secondary, #f2f2f5)', border: '1px solid var(--border-light)' }}>
         <div className="flex items-center gap-2">
           <Layers size={isMobile ? 13 : 11} style={{ color: 'var(--text-secondary)' }} />
           <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>Capas ({layers.length})</span>
@@ -235,7 +278,7 @@ const LayersPanel = React.memo(({ layers, active, isMobile, showLayers, onToggle
                     </>
                   )}
                   <button onClick={e => { e.stopPropagation(); onToggleLock(idx) }} className="p-1">
-                    {l.locked ? <Lock size={isMobile ? 10 : 8} style={{ color: 'var(--color-primary)' }} /> : <Unlock size={isMobile ? 10 : 8} style={{ color: 'var(--text-muted)' }} />}
+                    {l.locked ? <Lock size={isMobile ? 10 : 8} style={{ color: 'var(--color-primary, #111114)' }} /> : <Unlock size={isMobile ? 10 : 8} style={{ color: 'var(--text-muted)' }} />}
                   </button>
                   <button onClick={e => { e.stopPropagation(); onDelete(idx) }} className="p-1">
                     <X size={isMobile ? 10 : 8} style={{ color: 'var(--text-muted)' }} />
@@ -305,6 +348,49 @@ export default function VirtualTryOn({ garments, onClose, user }: Props) {
   const [saveOccasion, setSaveOccasion] = useState<string>('')
   const [filterOccasion, setFilterOccasion] = useState<string>('')
   const [toast, setToast] = useState<string | null>(null)
+  const [hintSeen, setHintSeen] = useState(false)
+  // Modo revista: el look guardado como polaroid
+  const [savedImage, setSavedImage] = useState<string | null>(null)
+  const [savedName, setSavedName] = useState('')
+  const [confetti, setConfetti] = useState(false)
+  const [swingId, setSwingId] = useState<string | null>(null)
+  // Perchero: filtro por categoría y prenda que se está poniendo
+  const [rackFilter, setRackFilter] = useState('all')
+  // Perchero deslizante: las prendas se inclinan según la velocidad al pasarlas y se balancean al parar
+  const rackLast = useRef({ x: 0, t: 0 })
+  const rackTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const rackDrag = useRef<{ x: number; left: number; moved: boolean } | null>(null)
+  const onRackScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget
+    const now = performance.now()
+    const dx = el.scrollLeft - rackLast.current.x
+    const dt = Math.max(16, now - rackLast.current.t)
+    rackLast.current = { x: el.scrollLeft, t: now }
+    const tilt = Math.max(-14, Math.min(14, (-dx / dt) * 7))
+    el.style.setProperty('--tilt', tilt.toFixed(1) + 'deg')
+    if (rackTimer.current) clearTimeout(rackTimer.current)
+    rackTimer.current = setTimeout(() => el.style.setProperty('--tilt', '0deg'), 110)
+  }
+  // Con ratón también se puede arrastrar el perchero
+  const onRackDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'mouse') return
+    rackDrag.current = { x: e.clientX, left: e.currentTarget.scrollLeft, moved: false }
+  }
+  const onRackMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = rackDrag.current
+    if (!d) return
+    const dx = e.clientX - d.x
+    if (Math.abs(dx) > 5) { d.moved = true; e.currentTarget.style.scrollSnapType = 'none' }
+    if (d.moved) e.currentTarget.scrollLeft = d.left - dx
+  }
+  const onRackUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!rackDrag.current) return
+    e.currentTarget.style.scrollSnapType = ''
+    setTimeout(() => { rackDrag.current = null }, 0)
+  }
+  const [wearingId, setWearingId] = useState<string | null>(null)
+  const [retouch, setRetouch] = useState<{ idx: number; source: string; cutout: string } | null>(null)
+  const [preparingRetouch, setPreparingRetouch] = useState(false)
 
   layersRef.current = layers
   activeRef.current = active
@@ -401,18 +487,26 @@ export default function VirtualTryOn({ garments, onClose, user }: Props) {
     return () => window.removeEventListener('resize', check)
   }, [])
 
-  useEffect(() => {
-    const el = containerRef.current
+  // El lienzo cambia de tamaño (barra de la prenda, girar el móvil…): se vuelve a medir siempre, aunque el
+  // elemento se monte de nuevo. Sin esto la foto y las prendas se descolocan.
+  const resizeObs = useRef<ResizeObserver | null>(null)
+  const setContainerEl = useCallback((el: HTMLDivElement | null) => {
+    (containerRef as React.MutableRefObject<HTMLDivElement | null>).current = el
+    resizeObs.current?.disconnect()
+    resizeObs.current = null
     if (!el) return
     const obs = new ResizeObserver(entries => {
       for (const entry of entries) {
         const { width, height } = entry.contentRect
-        if (width > 0 && height > 0) setContainerSize({ w: width, h: height })
+        if (width > 0 && height > 0) {
+          setContainerSize(prev => (Math.abs(prev.w - width) < 0.5 && Math.abs(prev.h - height) < 0.5 ? prev : { w: width, h: height }))
+        }
       }
     })
     obs.observe(el)
-    return () => obs.disconnect()
-  }, [step])
+    resizeObs.current = obs
+  }, [])
+  useEffect(() => () => resizeObs.current?.disconnect(), [])
 
   const gesture = useRef({
     mode: 'idle' as 'idle' | 'drag' | 'resize' | 'rotate',
@@ -864,6 +958,31 @@ export default function VirtualTryOn({ garments, onClose, user }: Props) {
     setBusy(false)
   }
 
+  const wearGarment = async (g: Garment) => {
+    if (!bodyUrl || !bodyDim || wearingId) return
+    const existing = layers.findIndex(l => l.garment.id === g.id)
+    if (existing >= 0) { setActive(existing); activeRef.current = existing; return }
+    setWearingId(g.id); setError(null)
+    try {
+      let pose = bodyPose
+      if (!pose) { pose = await detectBodyPose(bodyUrl); if (pose) setBodyPose(pose) }
+      let url = g.imageUrl
+      try { url = await removeBg(g.imageUrl) } catch {}
+      const p = fitToImage(pose, g.type, autoPos(pose, g.type, bodyDim.w, bodyDim.h), await imageAspect(url), bodyDim.w, bodyDim.h)
+      const layer: Layer = { id: `${g.id}_${Date.now()}`, garment: g, url, x: p.x, y: p.y, w: p.w, h: p.h, rotation: 0, opacity: 1, flipX: false, flipY: false, locked: false }
+      const next = [...layersRef.current, layer]
+      setLayers(next); layersRef.current = next; pushHistory(next)
+      setActive(next.length - 1); activeRef.current = next.length - 1
+      setSelIds(prev => new Set(prev).add(g.id))
+      setHintSeen(true)
+      successImpact()
+    } catch {
+      setError('No se pudo poner la prenda.')
+    } finally {
+      setWearingId(null)
+    }
+  }
+
   const save = async (transparent = false) => {
     if (!bodyUrl || !bodyDim) return
     setStep('saving')
@@ -874,6 +993,7 @@ export default function VirtualTryOn({ garments, onClose, user }: Props) {
       })), bodyDim.w, bodyDim.h, { transparent, mirror, resolution: exportRes, backgroundColor: darkBg ? '#111' : undefined })
       const res = await fetch(dataUrl); const blob = await res.blob()
       await api.saveLookWithImage(name, layers.map(l => l.garment.id), blob)
+      setSavedImage(dataUrl); setSavedName(name); setConfetti(true)
       successImpact(); setStep('saved')
       requestReview()
     } catch { errorImpact(); setError('No se pudo guardar.'); setStep('tryon') }
@@ -946,6 +1066,40 @@ export default function VirtualTryOn({ garments, onClose, user }: Props) {
       if (e instanceof Error && e.name === 'AbortError') return
       errorImpact(); setError('No se pudo compartir.')
     }
+  }
+
+  const removeLayer = (idx: number) => {
+    const gone = layers[idx]
+    if (gone) setSelIds(prev => { const n = new Set(prev); n.delete(gone.garment.id); return n })
+    const next = layers.filter((_, i) => i !== idx)
+    setLayers(next); layersRef.current = next; pushHistory(next)
+    setActive(-1); activeRef.current = -1
+  }
+
+  const openRetouch = async (idx: number) => {
+    const l = layers[idx]
+    if (!l || preparingRetouch) return
+    setPreparingRetouch(true)
+    try {
+      const r = await prepareRetouch(l.garment.imageUrl)
+      setRetouch({ idx, ...r })
+    } catch {
+      setToast('No se pudo abrir el retoque'); setTimeout(() => setToast(null), 2500)
+    } finally {
+      setPreparingRetouch(false)
+    }
+  }
+
+  const applyRetouch = async (tight: string) => {
+    if (!retouch) return
+    const l = layers[retouch.idx]
+    setRetouch(null)
+    if (!l) return
+    setCut(l.garment.imageUrl, tight)
+    // Misma anchura y posición; la altura sigue la nueva forma de la prenda
+    const aspect = await new Promise<number>(res => { const i = new window.Image(); i.onload = () => res(i.naturalHeight / Math.max(1, i.naturalWidth)); i.onerror = () => res(l.h / Math.max(1, l.w)); i.src = tight })
+    const next = layers.map((x, i) => (i === retouch.idx ? { ...x, url: tight, h: x.w * aspect } : x))
+    setLayers(next); layersRef.current = next; pushHistory(next)
   }
 
   const resetPos = () => {
@@ -1055,24 +1209,24 @@ export default function VirtualTryOn({ garments, onClose, user }: Props) {
       <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Foto de cuerpo entero, de frente</p>
       <div className="flex gap-3 w-full max-w-xs">
         <button onClick={() => pick('camera')} className="flex-1 flex flex-col items-center gap-2 py-5 rounded-xl" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)' }}>
-          <Camera size={28} style={{ color: 'var(--color-primary)' }} />
+          <Camera size={28} style={{ color: 'var(--color-primary, #111114)' }} />
           <span className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>Camara</span>
         </button>
         <button onClick={() => pick('gallery')} className="flex-1 flex flex-col items-center gap-2 py-5 rounded-xl" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)' }}>
-          <Image size={28} style={{ color: 'var(--color-primary)' }} />
+          <Image size={28} style={{ color: 'var(--color-primary, #111114)' }} />
           <span className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>Galeria</span>
         </button>
       </div>
       <label className="w-full max-w-xs">
         <input type="file" accept="image/*" className="hidden" onChange={onFile} />
-        <div className="w-full py-3 rounded-xl text-center text-xs font-medium cursor-pointer" style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-secondary)', border: '1px dashed var(--border-light)' }}>O selecciona un archivo</div>
+        <div className="w-full py-3 rounded-xl text-center text-xs font-medium cursor-pointer" style={{ backgroundColor: 'var(--bg-secondary, #f2f2f5)', color: 'var(--text-secondary)', border: '1px dashed var(--border-light)' }}>O selecciona un archivo</div>
       </label>
       {photoList.length > 0 && (
         <div className="w-full max-w-xs mt-2">
           <p className="text-[10px] font-medium mb-2" style={{ color: 'var(--text-muted)' }}>Fotos anteriores</p>
           <div className="flex gap-2 overflow-x-auto pb-2">
             {photoList.map((p, i) => (
-              <div key={i} className="relative shrink-0 w-16 h-20 rounded-lg overflow-hidden cursor-pointer" style={{ border: bodyUrl === p ? '2px solid var(--color-primary)' : '1px solid var(--border-light)' }} onClick={() => selectPhoto(p)}>
+              <div key={i} className="relative shrink-0 w-16 h-20 rounded-lg overflow-hidden cursor-pointer" style={{ border: bodyUrl === p ? '2px solid var(--color-primary, #111114)' : '1px solid var(--border-light)' }} onClick={() => selectPhoto(p)}>
                 <img alt="Pose de ejemplo" src={p} className="w-full h-full object-cover" />
                 <button onClick={e => deletePhoto(p, e)} className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/50 text-white flex items-center justify-center"><X size={8} /></button>
               </div>
@@ -1094,22 +1248,22 @@ export default function VirtualTryOn({ garments, onClose, user }: Props) {
       <div className="flex gap-1.5 px-4 mb-2 overflow-x-auto">
         {CATS.map(c => (
           <button key={c.k} onClick={() => setFilter(c.k)} className="px-2.5 py-1 rounded-full text-[10px] font-medium whitespace-nowrap"
-            style={{ backgroundColor: filter === c.k ? 'var(--color-primary)' : 'var(--bg-card)', color: filter === c.k ? 'white' : 'var(--text-secondary)', border: `1px solid ${filter === c.k ? 'var(--color-primary)' : 'var(--border-light)'}` }}>{c.l}</button>
+            style={{ backgroundColor: filter === c.k ? 'var(--color-primary, #111114)' : 'var(--bg-card)', color: filter === c.k ? 'white' : 'var(--text-secondary)', border: `1px solid ${filter === c.k ? 'var(--color-primary, #111114)' : 'var(--border-light)'}` }}>{c.l}</button>
         ))}
       </div>
       <div className="flex gap-1.5 px-4 mb-2 overflow-x-auto">
         {OCCASIONS.map(o => (
           <button key={o.k} onClick={() => setOccasion(o.k)} className="px-2.5 py-1 rounded-full text-[10px] font-medium whitespace-nowrap"
-            style={{ backgroundColor: occasion === o.k ? 'var(--color-primary)' : 'var(--bg-card)', color: occasion === o.k ? 'white' : 'var(--text-secondary)', border: `1px solid ${occasion === o.k ? 'var(--color-primary)' : 'var(--border-light)'}` }}>{o.icon} {o.l}</button>
+            style={{ backgroundColor: occasion === o.k ? 'var(--color-primary, #111114)' : 'var(--bg-card)', color: occasion === o.k ? 'white' : 'var(--text-secondary)', border: `1px solid ${occasion === o.k ? 'var(--color-primary, #111114)' : 'var(--border-light)'}` }}>{o.icon} {o.l}</button>
         ))}
       </div>
       <div className="flex-1 overflow-y-auto px-4 pb-4">
         <div className="grid grid-cols-3 gap-2">
           {filtered.map(g => (
             <button key={g.id} onClick={() => toggle(g)} className="relative rounded-xl overflow-hidden"
-              style={{ border: `2px solid ${selIds.has(g.id) ? 'var(--color-primary)' : 'var(--border-light)'}`, opacity: selIds.has(g.id) ? 1 : 0.7 }}>
+              style={{ border: `2px solid ${selIds.has(g.id) ? 'var(--color-primary, #111114)' : 'var(--border-light)'}`, opacity: selIds.has(g.id) ? 1 : 0.7 }}>
               <img src={g.imageUrl} alt={g.name} className="w-full aspect-square object-cover" />
-              {selIds.has(g.id) && <div className="absolute top-1 right-1 w-4 h-4 rounded-full flex items-center justify-center text-white text-[8px] font-bold" style={{ backgroundColor: 'var(--color-primary)' }}>✓</div>}
+              {selIds.has(g.id) && <div className="absolute top-1 right-1 w-4 h-4 rounded-full flex items-center justify-center text-white text-[8px] font-bold" style={{ backgroundColor: 'var(--color-primary, #111114)' }}>✓</div>}
             </button>
           ))}
         </div>
@@ -1117,14 +1271,14 @@ export default function VirtualTryOn({ garments, onClose, user }: Props) {
       <div className="p-4 border-t space-y-2" style={{ borderColor: 'var(--border-light)' }}>
         <button onClick={() => { const first = [...selIds][0]; if (first) setIdeasFor(first) }} disabled={selIds.size !== 1 || busy}
           className="w-full py-3 rounded-xl text-sm font-semibold disabled:opacity-40 border"
-          style={{ borderColor: 'var(--color-primary)', color: 'var(--color-primary)' }}>
+          style={{ borderColor: 'var(--color-primary, #111114)', color: 'var(--color-primary, #111114)' }}>
           {selIds.size === 1 ? 'Tengo esto, dame ideas' : 'Elige 1 prenda para pedir ideas'}
         </button>
         <button onClick={process} disabled={selIds.size === 0 || busy}
           className="w-full py-3 rounded-xl text-sm font-semibold text-white disabled:opacity-40 flex items-center justify-center gap-2"
-          style={{ backgroundColor: 'var(--color-primary)' }}>
+          style={{ backgroundColor: 'var(--color-primary, #111114)' }}>
           {(busy || detecting) && <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />}
-          {detecting ? 'Detectando pose...' : busy ? 'Procesando...' : `Probar (${selIds.size})`}
+          {detecting ? 'Detectando pose...' : busy ? 'Recortando la ropa...' : `Probar (${selIds.size})`}
         </button>
       </div>
     </div>
@@ -1202,8 +1356,8 @@ export default function VirtualTryOn({ garments, onClose, user }: Props) {
 
     return (
       <div className="flex-1 flex flex-col overflow-hidden relative">
-        <div ref={containerRef} onClick={(e) => { onCanvasClick(e); if (isMobile) setShowControls(false) }}
-          className="mx-3 mt-2 rounded-xl overflow-hidden relative shrink-0" style={{ height: isMobile ? 'calc(100vh - 200px)' : '38vh', minHeight: isMobile ? 300 : 180, border: '1px solid var(--border-light)', backgroundColor: darkBg ? '#111' : '#f3f4f6' }}>
+        <div ref={setContainerEl} onClick={(e) => { onCanvasClick(e); if (isMobile) setShowControls(false) }}
+          className="mx-3 mt-2 rounded-2xl overflow-hidden relative flex-1 min-h-0" style={{ minHeight: 240, border: '1px solid var(--border-light)', background: darkBg ? '#111' : 'radial-gradient(120% 90% at 50% 0%, color-mix(in srgb, var(--color-primary, #ff4d94) 16%, #ffffff), color-mix(in srgb, var(--color-primary, #ff4d94) 6%, #f6f6f8))' }}>
           {bodyUrl && bodyDim && (() => {
             const cW = containerSize.w || 300
             const cH = containerSize.h || 400
@@ -1221,8 +1375,9 @@ export default function VirtualTryOn({ garments, onClose, user }: Props) {
                     ref={el => { if (el) garmentEls.current[i] = el; else delete garmentEls.current[i]; }}
                     onMouseDown={e => onGarmentDown(e, i)}
                     onTouchStart={e => onGarmentTouch(e, i)}
-                    className="absolute pointer-events-auto"
+                    className="absolute pointer-events-auto ev-drop"
                     style={{
+                      animationDelay: `${i * 90}ms`,
                       left: pct(l.x, bodyDim.w), top: pct(l.y, bodyDim.h),
                       width: pct(l.w, bodyDim.w), height: pct(l.h, bodyDim.h),
                       transform: `rotate(${l.rotation}deg) scaleX(${l.flipX ? -1 : 1}) scaleY(${l.flipY ? -1 : 1})`,
@@ -1256,7 +1411,7 @@ export default function VirtualTryOn({ garments, onClose, user }: Props) {
                   style={{ transform: mirror ? 'scaleX(-1)' : undefined }} />
               </div>
               <div className="absolute top-0 bottom-0 w-0.5 bg-white shadow-lg" style={{ left: `${comparePos}%`, zIndex: 81 }}>
-                <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white shadow-lg flex items-center justify-center" style={{ border: '2px solid var(--color-primary)' }}>
+                <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white shadow-lg flex items-center justify-center" style={{ border: '2px solid var(--color-primary, #111114)' }}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--color-primary)" strokeWidth="2"><path d="M8 3l-5 9 5 9M16 3l5 9-5 9"/></svg>
                 </div>
               </div>
@@ -1264,330 +1419,205 @@ export default function VirtualTryOn({ garments, onClose, user }: Props) {
           )}
         </div>
 
-        {isMobile && !showControls && (
-          <button onClick={(e) => { e.stopPropagation(); setShowControls(true) }}
-            className="absolute bottom-6 left-1/2 -translate-x-1/2 z-[210] px-6 py-3 rounded-full shadow-lg flex items-center gap-2"
-            style={{ backgroundColor: 'var(--color-primary)', color: 'white' }}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 5v14M5 12h14"/></svg>
-            <span className="text-xs font-semibold">Opciones</span>
-          </button>
-        )}
-
-        {isMobile && showControls && (
-          <div className="absolute inset-x-0 bottom-0 z-[210] max-h-[70vh] flex flex-col rounded-t-2xl overflow-hidden shadow-2xl" style={{ backgroundColor: 'var(--bg-card)' }}>
-            <div className="flex items-center justify-between px-4 py-3 border-b shrink-0" style={{ borderColor: 'var(--border-light)' }}>
-              <span className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>Opciones</span>
-              <button onClick={() => setShowControls(false)} className="p-1 rounded-full" style={{ backgroundColor: 'var(--bg-secondary)' }}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--text-secondary)" strokeWidth="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto p-3 space-y-2 shrink-0" style={{ scrollbarWidth: 'thin', maxHeight: 'calc(70vh - 50px)' }}>
-              <button onClick={() => { setBodyUrl(null); setBodyDim(null); setStep('photo'); setLayers([]); setShowControls(false) }} className="w-full flex items-center gap-2 p-2 rounded-xl" style={{ border: '1px solid var(--border-light)' }}>
-                <Camera size={14} style={{ color: 'var(--text-secondary)' }} />
-                <span className="text-[10px] font-medium" style={{ color: 'var(--text-primary)' }}>Cambiar foto del cuerpo</span>
-              </button>
-              {cur && (
-                <div className="rounded-xl p-2" style={{ border: '1px solid var(--border-light)' }}>
-                  <div className="flex items-center gap-2">
-                    <div className="flex-1 min-w-0">
-                      <p className="text-[10px] font-medium truncate" style={{ color: 'var(--text-primary)' }}>{cur.garment.name}</p>
-                      <p className="text-[9px] truncate" style={{ color: 'var(--text-muted)' }}>{cur.garment.brand || 'Sin marca'}</p>
-                    </div>
-                    <div className="flex gap-1">
-                      {active > 0 && <button onClick={moveLayerDown} className="p-1.5 rounded-lg" style={{ border: '1px solid var(--border-light)' }}><ChevronDown size={12} style={{ color: 'var(--text-secondary)' }} /></button>}
-                      {active < layers.length - 1 && <button onClick={moveLayerUp} className="p-1.5 rounded-lg" style={{ border: '1px solid var(--border-light)' }}><ChevronUp size={12} style={{ color: 'var(--text-secondary)' }} /></button>}
-                      <button onClick={() => updateLayer(active, { locked: !cur.locked })} className="p-1.5 rounded-lg" style={{ border: '1px solid var(--border-light)' }}>
-                        {cur.locked ? <Lock size={12} style={{ color: 'var(--color-primary)' }} /> : <Unlock size={12} style={{ color: 'var(--text-secondary)' }} />}
-                      </button>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 mt-2">
-                    <button onClick={resetPos} className="p-2 rounded-lg" style={{ backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border-light)' }}><RotateCcw size={14} style={{ color: 'var(--text-secondary)' }} /></button>
-                    <button onClick={() => updateLayer(active, { flipX: !cur.flipX })} className="p-2 rounded-lg" style={{ backgroundColor: cur.flipX ? 'var(--color-primary)' : 'var(--bg-secondary)', border: '1px solid var(--border-light)', color: cur.flipX ? 'white' : 'var(--text-secondary)' }}>
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M8 3H5a2 2 0 00-2 2v14a2 2 0 002 2h3M16 3h3a2 2 0 012 2v14a2 2 0 01-2 2h-3M12 20V4"/></svg>
-                    </button>
-                    <button onClick={() => updateLayer(active, { flipY: !cur.flipY })} className="p-2 rounded-lg" style={{ backgroundColor: cur.flipY ? 'var(--color-primary)' : 'var(--bg-secondary)', border: '1px solid var(--border-light)', color: cur.flipY ? 'white' : 'var(--text-secondary)' }}>
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M3 8V5a2 2 0 012-2h14a2 2 0 012 2v3M3 16v3a2 2 0 002 2h14a2 2 0 002-2v-3M4 12h16"/></svg>
-                    </button>
-                    <button onClick={() => exportSingleLayer(cur)} className="p-2 rounded-lg" style={{ backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border-light)' }}>
-                      <Download size={14} style={{ color: 'var(--text-secondary)' }} />
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              <div className="flex items-center gap-1.5">
-                <button onClick={() => { setBodyUrl(null); setBodyDim(null); setStep('photo'); setLayers([]) }} className="p-2 rounded-lg" style={{ backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border-light)' }} title="Cambiar foto"><Camera size={14} style={{ color: 'var(--text-secondary)' }} /></button>
-                <button onClick={undo} disabled={histIdx <= 0} className="p-2 rounded-lg disabled:opacity-30" style={{ backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border-light)' }}><Undo2 size={14} style={{ color: 'var(--text-secondary)' }} /></button>
-                <button onClick={redo} disabled={histIdx >= history.length - 1} className="p-2 rounded-lg disabled:opacity-30" style={{ backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border-light)' }}><Redo2 size={14} style={{ color: 'var(--text-secondary)' }} /></button>
-                <button onClick={() => { setDarkBg(!darkBg); setZoom(1); setPan({ x: 0, y: 0 }) }} className="p-2 rounded-lg" style={{ backgroundColor: darkBg ? 'var(--color-primary)' : 'var(--bg-secondary)', border: '1px solid var(--border-light)', color: darkBg ? 'white' : 'var(--text-secondary)' }}>{darkBg ? <Sun size={14} /> : <Moon size={14} />}</button>
-                {zoom > 1 && <button onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }) }} className="p-2 rounded-lg" style={{ backgroundColor: 'var(--color-primary)', border: '1px solid var(--color-primary)', color: 'white' }}><ZoomOut size={14} /></button>}
-                {zoom > 1 && <span className="px-2 py-1 rounded-lg text-[10px] font-medium" style={{ backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border-light)', color: 'var(--text-secondary)' }}>{Math.round(zoom * 100)}%</span>}
-                <button onClick={() => { if (savedLook) { setCompareView(true) } else { setSavedLook({ layers: layers.map(l => ({ ...l })), bodyUrl: bodyUrl! }); successImpact() } }} className="p-2 rounded-lg" style={{ backgroundColor: savedLook ? 'var(--color-primary)' : 'var(--bg-secondary)', border: '1px solid var(--border-light)', color: savedLook ? 'white' : 'var(--text-secondary)' }}><Columns size={14} /></button>
-                <div className="flex-1" />
-                {RES_OPTIONS.map(r => (
-                  <button key={r.k} onClick={() => setExportRes(r.k)} className="px-2.5 py-1 rounded-lg text-[10px] font-medium" style={{ backgroundColor: exportRes === r.k ? 'var(--color-primary)' : 'var(--bg-secondary)', border: `1px solid ${exportRes === r.k ? 'var(--color-primary)' : 'var(--border-light)'}`, color: exportRes === r.k ? 'white' : 'var(--text-secondary)' }}>{r.l}</button>
-                ))}
-              </div>
-
-              <LayersPanel
-                layers={layers} active={active} isMobile showLayers={showLayers}
-                onToggleLayers={() => setShowLayers(!showLayers)}
-                onSelect={idx => { setActive(idx); activeRef.current = idx }}
-                onToggleLock={idx => updateLayer(idx, { locked: !layers[idx].locked })}
-                onDelete={idx => { setLayers(p => p.filter((_, i) => i !== idx)); if (active >= layers.length - 1) setActive(Math.max(-1, Math.min(active, layers.length - 2))) }}
-                onMoveUp={moveLayerUp} onMoveDown={moveLayerDown}
-              />
-
-              {looks.length > 0 && (
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>Looks guardados</span>
-                    <button onClick={() => setShowPresets(!showPresets)} className="text-[10px]" style={{ color: 'var(--color-primary)' }}>{showPresets ? 'Ocultar' : 'Ver todos'}</button>
-                  </div>
-                  <div className="flex gap-2 overflow-x-auto pb-1" style={{ scrollbarWidth: 'none' }}>
-                    {(showPresets ? looks : looks.slice(0, 4)).map(p => (
-                      <div key={p.id} className="relative shrink-0 group"
-                        onClick={() => { if (!longPressId) loadLook(p) }}
-                        onMouseDown={() => { const t = setTimeout(() => { setLongPressId(p.id); setPreviewLook(p) }, 500); setLongPressTimer(t) }}
-                        onMouseUp={() => { clearTimeout(longPressTimer); setLongPressId(null) }}
-                        onTouchStart={() => { const t = setTimeout(() => { setLongPressId(p.id); setPreviewLook(p) }, 500); setLongPressTimer(t) }}
-                        onTouchEnd={() => { clearTimeout(longPressTimer); setLongPressId(null) }}>
-                        <div className="w-16 h-20 rounded-xl overflow-hidden cursor-pointer" style={{ border: '1px solid var(--border-light)' }}>
-                          {p.thumbnail ? <img alt="Look guardado" src={p.thumbnail} className="w-full h-full object-cover" /> : <div className="w-full h-full flex items-center justify-center" style={{ backgroundColor: 'var(--bg-secondary)' }}><Shirt size={16} style={{ color: 'var(--text-muted)' }} /></div>}
-                        </div>
-                        {p.occasion && <span className="absolute top-0.5 right-0.5 text-[7px] px-1 rounded-full" style={{ backgroundColor: 'var(--color-primary)', color: 'white' }}>{OCCASIONS.find(o => o.k === p.occasion)?.icon}</span>}
-                        {longPressId === p.id && (
-                          <div className="absolute inset-0 rounded-xl flex flex-col items-center justify-center" style={{ backgroundColor: 'rgba(0,0,0,0.6)' }}>
-                            <button onClick={e => { e.stopPropagation(); setEditingLookId(p.id); setEditingLookName(p.name); setLongPressId(null); setPreviewLook(null) }} className="px-2 py-1 rounded-lg text-[8px] font-medium bg-blue-500 text-white mb-1">Editar</button>
-                            <button onClick={e => { e.stopPropagation(); const url = `${window.location.origin}/look/${p.id}`; const text = `Mira mi look "${p.name}" en EstiloVivo! ${url}`; if (navigator.share) { navigator.share({ title: p.name, text, url }) } else { window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank') }; setLongPressId(null); setPreviewLook(null) }} className="px-2 py-1 rounded-lg text-[8px] font-medium bg-green-500 text-white mb-1">Compartir</button>
-                            <button onClick={e => { e.stopPropagation(); deleteLook(p.id); setLongPressId(null); setPreviewLook(null) }} className="px-2 py-1 rounded-lg text-[8px] font-medium bg-red-500 text-white mb-1">Eliminar</button>
-                            <button onClick={e => { e.stopPropagation(); setLongPressId(null); setPreviewLook(null) }} className="px-2 py-1 rounded-lg text-[8px] font-medium bg-white/20 text-white">Cerrar</button>
-                          </div>
-                        )}
-                        <p className="text-[8px] text-center mt-0.5 truncate w-16" style={{ color: 'var(--text-muted)' }}>{p.name}</p>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {editingLookId && (
-                <div className="flex gap-2 items-center rounded-xl p-2" style={{ backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border-light)' }}>
-                  <input type="text" value={editingLookName} onChange={e => setEditingLookName(e.target.value)}
-                    onKeyDown={e => { if (e.key === 'Enter') { renameLook(editingLookId, editingLookName); setEditingLookId(null) } if (e.key === 'Escape') setEditingLookId(null) }}
-                    autoFocus className="flex-1 px-2 py-1 rounded-lg text-[11px]" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)', color: 'var(--text-primary)' }} />
-                  <button onClick={() => { renameLook(editingLookId, editingLookName); setEditingLookId(null) }} className="px-2 py-1 rounded-lg text-[10px] font-medium text-white" style={{ backgroundColor: 'var(--color-primary)' }}>OK</button>
-                  <button onClick={() => setEditingLookId(null)} className="px-2 py-1 rounded-lg text-[10px]" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)', color: 'var(--text-secondary)' }}>X</button>
-                </div>
-              )}
-
-              <div className="flex gap-2">
-                <input type="text" value={lookName} onChange={e => setLookName(e.target.value)} placeholder="Nombre del look..."
-                  autoComplete="off" inputMode="text"
-                  className="flex-1 px-3 py-2 rounded-xl text-[11px]" style={{ backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border-light)', color: 'var(--text-primary)' }} />
-                <button onClick={() => { save(false); setShowControls(false) }} disabled={!bodyUrl || layers.length === 0} className="px-4 py-2 rounded-xl text-[11px] font-semibold text-white disabled:opacity-40" style={{ backgroundColor: 'var(--color-primary)' }}><Save size={12} /></button>
-              </div>
-
-              <div className="flex gap-2">
-                <button onClick={() => setMirror(!mirror)} className="flex-1 py-2.5 rounded-xl text-[11px] font-medium" style={{ backgroundColor: mirror ? 'var(--color-primary)' : 'var(--bg-secondary)', border: '1px solid var(--border-light)', color: mirror ? 'white' : 'var(--text-secondary)' }}>Espejo</button>
-                <button onClick={() => { setCompareMode(!compareMode); setComparePos(50) }} className="flex-1 py-2.5 rounded-xl text-[11px] font-medium" style={{ backgroundColor: compareMode ? 'var(--color-primary)' : 'var(--bg-secondary)', border: '1px solid var(--border-light)', color: compareMode ? 'white' : 'var(--text-secondary)' }}>Comparar</button>
-                <button onClick={downloadImage} disabled={!bodyUrl || layers.length === 0} className="flex-1 py-2.5 rounded-xl text-[11px] font-medium disabled:opacity-40" style={{ backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border-light)', color: 'var(--text-secondary)' }}>Descargar</button>
-              </div>
-
-              <div className="flex gap-2">
-                <button onClick={() => { shareOutfit(); setShowControls(false) }} disabled={!bodyUrl || layers.length === 0} className="flex-1 py-2.5 rounded-xl text-[11px] font-medium disabled:opacity-40" style={{ backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border-light)', color: 'var(--text-secondary)' }}>Compartir imagen</button>
-                <button onClick={() => { shareToSocial(); setShowControls(false) }} disabled={!bodyUrl || layers.length === 0} className="flex-1 py-2.5 rounded-xl text-[11px] font-medium disabled:opacity-40" style={{ backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border-light)', color: 'var(--text-secondary)' }}>Compartir link</button>
-              </div>
-
-              <button onClick={() => { setStep('select'); setActive(-1) }} className="w-full py-2.5 rounded-xl text-[11px] font-medium" style={{ backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border-light)', color: 'var(--text-secondary)' }}>Volver</button>
-              <button onClick={() => setStep('select')} className="w-full py-2.5 rounded-xl text-[11px] font-medium" style={{ backgroundColor: 'var(--color-primary)', color: 'white' }}>+ Mas prendas</button>
-              <div className="h-4" />
-            </div>
+        {/* Pista visual: cómo se usa (desaparece al tocar una prenda) */}
+        {!hintSeen && layers.length > 0 && active < 0 && !compareMode && (
+          <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 top-5 z-[60] flex items-center gap-3 px-4 py-2.5 rounded-2xl text-white shadow-lg" style={{ backgroundColor: 'rgba(17,17,20,0.78)' }}>
+            <Hand size={20} aria-hidden="true" />
+            <span className="text-xs font-medium leading-tight">Toca una prenda para moverla<br /><span className="opacity-80">Del perchero de abajo te pones más ropa</span></span>
           </div>
         )}
 
-        {!isMobile && (<>
-        {error && <div className="flex items-center gap-2 px-3 py-2 mx-3 mb-1 rounded-lg text-xs shrink-0" style={{ backgroundColor: 'rgba(239,68,68,0.1)', color: '#ef4444' }}><X size={14} />{error}</div>}
+        {/* Deshacer / rehacer, siempre a mano sobre la foto */}
+        <div className="absolute top-4 right-5 z-[60] flex flex-col gap-2">
+          <RoundIcon label="Deshacer" onClick={undo} disabled={histIdx <= 0}><Undo2 size={18} /></RoundIcon>
+          <RoundIcon label="Rehacer" onClick={redo} disabled={histIdx >= history.length - 1}><Redo2 size={18} /></RoundIcon>
+          {zoom > 1 && <RoundIcon label="Quitar zoom" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }) }}><ZoomOut size={18} /></RoundIcon>}
+        </div>
 
-        <div className="flex-1 overflow-y-auto min-h-0" style={{ scrollbarWidth: 'thin' }}>
-          {cur && (
-            <div className="px-3 py-2 border-b" style={{ borderColor: 'var(--border-light)' }}>
-              <div className="flex items-center gap-2">
-                <div className="flex-1 min-w-0">
-                  <p className="text-[10px] font-medium truncate" style={{ color: 'var(--text-primary)' }}>{cur.garment.name}</p>
-                  <p className="text-[9px] truncate" style={{ color: 'var(--text-muted)' }}>{cur.garment.brand || 'Sin marca'}</p>
-                </div>
-                <div className="flex gap-1">
-                  {active > 0 && <button onClick={moveLayerDown} className="p-1 rounded" style={{ border: '1px solid var(--border-light)' }} title="Enviar atrás"><ChevronDown size={10} style={{ color: 'var(--text-secondary)' }} /></button>}
-                  {active < layers.length - 1 && <button onClick={moveLayerUp} className="p-1 rounded" style={{ border: '1px solid var(--border-light)' }} title="Traer al frente"><ChevronUp size={10} style={{ color: 'var(--text-secondary)' }} /></button>}
-                  <button onClick={() => updateLayer(active, { locked: !cur.locked })} className="p-1 rounded" style={{ border: '1px solid var(--border-light)' }} title={cur.locked ? 'Desbloquear' : 'Bloquear'}>
-                    {cur.locked ? <Lock size={10} style={{ color: 'var(--color-primary)' }} /> : <Unlock size={10} style={{ color: 'var(--text-secondary)' }} />}
-                  </button>
-                </div>
+        {error && <div className="flex items-center gap-2 px-3 py-2 mx-3 mt-2 rounded-xl text-xs shrink-0" style={{ backgroundColor: 'rgba(239,68,68,0.1)', color: '#ef4444' }}><X size={14} />{error}</div>}
+
+        {/* Prenda elegida: lo básico para ajustarla */}
+        {cur && (
+          <div className="mx-3 mt-2 flex items-center gap-2 p-2 rounded-2xl shrink-0" style={{ backgroundColor: 'var(--bg-secondary, #f2f2f5)', border: '1px solid var(--border-light)' }}>
+            <img alt="" src={cur.url} className="w-10 h-10 rounded-xl object-contain bg-white" />
+            <p className="flex-1 min-w-0 text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>{cur.garment.name}</p>
+            <MiniTool label="Centrar" onClick={resetPos}><RotateCcw size={18} /></MiniTool>
+            <MiniTool label={preparingRetouch ? 'Abriendo…' : 'Retocar'} onClick={() => openRetouch(active)}><Brush size={18} /></MiniTool>
+            <MiniTool label="Voltear" on={cur.flipX} onClick={() => updateLayer(active, { flipX: !cur.flipX })}><FlipHorizontal2 size={18} /></MiniTool>
+            <MiniTool label="Quitar" danger onClick={() => removeLayer(active)}><Trash2 size={18} /></MiniTool>
+          </div>
+        )}
+
+        {/* Perchero: todo tu armario colgado de una barra. Toca una prenda para ponértela (o elegirla si ya la llevas).
+            El desplegable filtra igual que el armario. */}
+        {(() => {
+          const rackAll = garments.filter(g => !g.isWashing)
+          const counts: Record<string, number> = {}
+          rackAll.forEach(g => { const c = categoryOf(g.type); counts[c] = (counts[c] || 0) + 1 })
+          const rack = rackAll.filter(g => rackFilter === 'all' || categoryOf(g.type) === rackFilter)
+            .sort((x, y) => Number(layers.some(l => l.garment.id === y.id)) - Number(layers.some(l => l.garment.id === x.id)))
+          return (
+            <div className="mx-3 mt-2 shrink-0">
+              <div className="flex items-center justify-between mb-1 px-1">
+                <span className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>Tu perchero</span>
+                <label className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                  <span className="sr-only">Filtrar el perchero</span>
+                  <select value={rackFilter} onChange={e => setRackFilter(e.target.value)}
+                    className="px-3 py-1.5 rounded-full text-xs font-semibold outline-none"
+                    style={{ backgroundColor: 'var(--bg-secondary, #f2f2f5)', color: 'var(--text-primary)', border: '1px solid var(--border-light)' }}>
+                    <option value="all">Todo ({rackAll.length})</option>
+                    {GARMENT_CATEGORIES.filter(c => counts[c.id] || rackFilter === c.id).map(c => (
+                      <option key={c.id} value={c.id}>{c.label} ({counts[c.id] || 0})</option>
+                    ))}
+                  </select>
+                </label>
               </div>
-              <div className="flex items-center gap-1 mt-1.5">
-                <button onClick={resetPos} className="p-1.5 rounded-lg" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)' }} title="Reset posición"><RotateCcw size={12} style={{ color: 'var(--text-secondary)' }} /></button>
-                <button onClick={() => updateLayer(active, { flipX: !cur.flipX })} className="p-1.5 rounded-lg" style={{ backgroundColor: cur.flipX ? 'var(--color-primary)' : 'var(--bg-card)', border: '1px solid var(--border-light)', color: cur.flipX ? 'white' : 'var(--text-secondary)' }} title="Voltear horizontal">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M8 3H5a2 2 0 00-2 2v14a2 2 0 002 2h3M16 3h3a2 2 0 012 2v14a2 2 0 01-2 2h-3M12 20V4"/></svg>
-                </button>
-                <button onClick={() => updateLayer(active, { flipY: !cur.flipY })} className="p-1.5 rounded-lg" style={{ backgroundColor: cur.flipY ? 'var(--color-primary)' : 'var(--bg-card)', border: '1px solid var(--border-light)', color: cur.flipY ? 'white' : 'var(--text-secondary)' }} title="Voltear vertical">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M3 8V5a2 2 0 012-2h14a2 2 0 012 2v3M3 16v3a2 2 0 002 2h14a2 2 0 002-2v-3M4 12h16"/></svg>
-                </button>
-                <button onClick={() => exportSingleLayer(cur)} className="p-1.5 rounded-lg" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)' }} title="Exportar prenda">
-                  <Download size={12} style={{ color: 'var(--text-secondary)' }} />
-                </button>
+              <div className="relative">
+                <div className="absolute left-0 right-0 top-0 h-1.5 rounded-full" style={{ background: 'linear-gradient(180deg, #c9c9cf, #9d9da6)' }} aria-hidden="true" />
+                <div className="flex gap-3 px-2 pt-1 pb-2 overflow-x-auto select-none" role="list" aria-label="Prendas del perchero"
+                  onScroll={onRackScroll} onPointerDown={onRackDown} onPointerMove={onRackMove} onPointerUp={onRackUp} onPointerLeave={onRackUp}
+                  style={{ scrollbarWidth: 'none', scrollSnapType: 'x mandatory', scrollBehavior: 'smooth', WebkitOverflowScrolling: 'touch', overscrollBehaviorX: 'contain' }}>
+                  {rack.length === 0 && <p className="text-xs py-6 px-2" style={{ color: 'var(--text-muted)' }}>No tienes prendas de este tipo.</p>}
+                  {rack.map(g => {
+                    const idx = layers.findIndex(l => l.garment.id === g.id)
+                    const worn = idx >= 0
+                    const on = worn && idx === active
+                    return (
+                      <div key={g.id} role="listitem" className="shrink-0 flex flex-col items-center"
+                        style={{ scrollSnapAlign: 'center', rotate: 'var(--tilt, 0deg)', transformOrigin: '50% 0', transition: 'rotate 0.5s cubic-bezier(.3,1.7,.5,1)' }}>
+                        <svg width="22" height="16" viewBox="0 0 22 16" aria-hidden="true" style={{ marginTop: -2 }}>
+                  <path d="M11 1 C 7 1, 7 6, 11 6 L 11 9 M 2 15 L 11 9 L 20 15" fill="none" stroke="#8d8d96" strokeWidth="1.8" strokeLinecap="round" />
+                </svg>
+                        <button onClick={() => { if (rackDrag.current?.moved) return; setSwingId(g.id); setTimeout(() => setSwingId(null), 750); wearGarment(g) }}
+                          aria-label={worn ? `Elegir ${g.name}` : `Ponerme ${g.name}`} aria-pressed={worn}
+                          className={`w-16 h-[72px] rounded-2xl overflow-hidden bg-white relative shadow-sm ${swingId === g.id ? 'ev-swing' : ''}`}
+                          style={{ border: on ? '2.5px solid var(--color-primary, #111114)' : worn ? '2px solid color-mix(in srgb, var(--color-primary, #111114) 45%, white)' : '1px solid var(--border-light)' }}>
+                          <img alt="" src={worn ? layers[idx].url : g.imageUrl} className="w-full h-full object-contain p-1.5" loading="lazy" />
+                          {worn && <span className="absolute bottom-1 right-1 w-4 h-4 rounded-full flex items-center justify-center text-white" style={{ backgroundColor: 'var(--color-primary, #111114)' }}><Check size={10} /></span>}
+                          {wearingId === g.id && <span className="absolute inset-0 flex items-center justify-center bg-white/70"><span className="w-5 h-5 border-2 rounded-full animate-spin" style={{ borderColor: 'var(--color-primary, #111114)', borderTopColor: 'transparent' }} /></span>}
+                        </button>
+                        <span className="text-[9px] mt-0.5 w-16 truncate text-center" style={{ color: 'var(--text-muted)' }}>{g.name}</span>
+                      </div>
+                    )
+                  })}
+                </div>
               </div>
             </div>
-          )}
+          )
+        })()}
 
-          <div className="px-3 py-1.5">
-            <LayersPanel
-              layers={layers} active={active} isMobile={false} showLayers={showLayers}
-              onToggleLayers={() => setShowLayers(!showLayers)}
-              onSelect={idx => { setActive(idx); activeRef.current = idx }}
-              onToggleLock={idx => updateLayer(idx, { locked: !layers[idx].locked })}
-              onDelete={idx => { setLayers(p => p.filter((_, i) => i !== idx)); if (active >= layers.length - 1) setActive(Math.max(-1, Math.min(active, layers.length - 2))) }}
-            />
-            {looks.length > 0 && (
-              <div className="mb-1.5">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-[9px] font-medium" style={{ color: 'var(--text-muted)' }}>Looks guardados</span>
-                  <button onClick={() => setShowPresets(!showPresets)} className="text-[9px]" style={{ color: 'var(--color-primary)' }}>{showPresets ? 'Ocultar' : 'Ver todos'}</button>
+        {/* Barra principal: 4 botones grandes con dibujo y nombre */}
+        <div className="grid grid-cols-4 gap-2 p-3 shrink-0">
+          <BarButton label="Volver" onClick={() => { setStep('select'); setActive(-1) }}><ArrowLeft size={22} /></BarButton>
+          <BarButton label="Ajustes" on={showControls} onClick={() => setShowControls(true)}><SlidersHorizontal size={22} /></BarButton>
+          <BarButton label="Compartir" disabled={!bodyUrl || layers.length === 0} onClick={() => setShowShareOptions(true)}><Share2 size={22} /></BarButton>
+          <BarButton label="Guardar look" primary disabled={!bodyUrl || layers.length === 0} onClick={() => setShowNameInput(true)}><Save size={22} /></BarButton>
+        </div>
+
+        {/* ── Ajustes: el resto de funciones, agrupadas y con dibujos ── */}
+        {showControls && (
+          <Sheet title="Ajustes" onClose={() => setShowControls(false)}>
+            <Section title="Vista">
+              <Tile label="Espejo" on={mirror} onClick={() => setMirror(!mirror)}><FlipHorizontal2 size={22} /></Tile>
+              <Tile label="Antes / después" on={compareMode} onClick={() => { setCompareMode(!compareMode); setComparePos(50); setShowControls(false) }}><Columns size={22} /></Tile>
+              <Tile label={darkBg ? 'Fondo claro' : 'Fondo oscuro'} on={darkBg} onClick={() => { setDarkBg(!darkBg); setZoom(1); setPan({ x: 0, y: 0 }) }}>{darkBg ? <Sun size={22} /> : <Moon size={22} />}</Tile>
+              <Tile label={savedLook ? 'Comparar A y B' : 'Guardar como A'} on={!!savedLook} onClick={() => {
+                if (savedLook) { setCompareView(true); setShowControls(false) } else { setSavedLook({ layers: layers.map(l => ({ ...l })), bodyUrl: bodyUrl! }); successImpact(); setToast('Look A guardado: cambia prendas y compáralo') }
+              }}><Copy size={22} /></Tile>
+              <Tile label="Cambiar mi foto" onClick={() => { setBodyUrl(null); setBodyDim(null); setStep('photo'); setLayers([]); setShowControls(false) }}><Camera size={22} /></Tile>
+            </Section>
+
+            {cur && (
+              <Section title={`Prenda: ${cur.garment.name}`}>
+                <Tile label={cur.locked ? 'Desbloquear' : 'Bloquear'} on={cur.locked} onClick={() => updateLayer(active, { locked: !cur.locked })}>{cur.locked ? <Lock size={22} /> : <Unlock size={22} />}</Tile>
+                <Tile label="Traer delante" disabled={active >= layers.length - 1} onClick={moveLayerUp}><ChevronUp size={22} /></Tile>
+                <Tile label="Enviar detrás" disabled={active <= 0} onClick={moveLayerDown}><ChevronDown size={22} /></Tile>
+                <Tile label="Voltear vertical" on={cur.flipY} onClick={() => updateLayer(active, { flipY: !cur.flipY })}><FlipVertical2 size={22} /></Tile>
+                <Tile label="Descargar prenda" onClick={() => exportSingleLayer(cur)}><Download size={22} /></Tile>
+                <div className="col-span-3 flex items-center gap-3 px-1">
+                  <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>Transparencia</span>
+                  <input type="range" min={30} max={100} value={Math.round(cur.opacity * 100)} onChange={e => updateLayer(active, { opacity: Number(e.target.value) / 100 })} className="flex-1 accent-primary" aria-label="Transparencia de la prenda" />
                 </div>
-                <div className="flex gap-1 mb-1 overflow-x-auto" style={{ scrollbarWidth: 'none' }}>
-                  {['', 'casual', 'formal', 'sport', 'party'].map(o => (
-                    <button key={o} onClick={() => setFilterOccasion(filterOccasion === o ? '' : o)} className="shrink-0 px-2 py-0.5 rounded-full text-[8px] font-medium" style={{ backgroundColor: filterOccasion === o ? 'var(--color-primary)' : 'var(--bg-card)', border: '1px solid var(--border-light)', color: filterOccasion === o ? 'white' : 'var(--text-muted)' }}>
-                      {o || 'Todos'}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex gap-1.5 overflow-x-auto pb-1" style={{ scrollbarWidth: 'none' }}>
-                  {(showPresets ? looks : looks.slice(0, 5)).filter(l => !filterOccasion || l.occasion === filterOccasion).map(p => (
-                    <div key={p.id} className="relative shrink-0 group">
-                      <button onClick={() => { if (!longPressId) loadLook(p) }}
-                        onPointerDown={e => {
-                          const timer = setTimeout(() => { setLongPressId(p.id); setPreviewLook(p) }, 500)
-                          setLongPressTimer(timer)
-                        }}
-                        onPointerUp={() => { if (longPressTimer) clearTimeout(longPressTimer); if (longPressId !== p.id) return; setLongPressId(null); setPreviewLook(null) }}
-                        onPointerLeave={() => { if (longPressTimer) clearTimeout(longPressTimer); setLongPressId(null); setPreviewLook(null) }}
-                        className="block rounded-lg overflow-hidden" style={{ border: '1px solid var(--border-light)' }}>
-                        <img alt="Look guardado" src={p.thumbnail} className="w-12 h-16 object-cover" />
-                      </button>
-                      {p.rating && p.rating > 0 && (
-                        <div className="absolute bottom-0 left-0 right-0 bg-black/50 text-center" style={{ fontSize: '6px' }}>
-                          {'⭐'.repeat(p.rating)}
-                        </div>
-                      )}
-                      {p.occasion && (
-                        <div className="absolute top-0 left-0 right-0 bg-black/50 text-center" style={{ fontSize: '5px', color: 'white' }}>
-                          {p.occasion}
-                        </div>
-                      )}
-                      <button onClick={(e) => { e.stopPropagation(); deleteLook(p.id) }} className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-500 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity" style={{ fontSize: '8px' }}>
-                        <X size={8} />
-                      </button>
-                      <button onClick={(e) => { e.stopPropagation(); setEditingLookId(p.id); setEditingLookName(p.name) }} className="absolute -top-1 -left-1 w-4 h-4 rounded-full bg-blue-500 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity" style={{ fontSize: '8px' }}>
-                        ✏️
-                      </button>
-                      <button onClick={(e) => { e.stopPropagation(); const url = `${window.location.origin}/look/${p.id}`; const text = `Mira mi look "${p.name}" en EstiloVivo! ${url}`; if (navigator.share) { navigator.share({ title: p.name, text, url }) } else { window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank') } }} className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-green-500 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity" style={{ fontSize: '8px' }}>
-                        🔗
-                      </button>
-                      {editingLookId === p.id ? (
-                        <input type="text" value={editingLookName} onChange={e => setEditingLookName(e.target.value)}
-                          onBlur={() => { renameLook(p.id, editingLookName); setEditingLookId(null) }}
-                          onKeyDown={e => { if (e.key === 'Enter') { renameLook(p.id, editingLookName); setEditingLookId(null) } }}
-                          className="w-12 text-[7px] text-center px-0.5 py-0.5 rounded border-none outline-none" autoFocus
-                          style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)', color: 'var(--text-primary)' }} />
-                      ) : (
-                        <p className="text-[7px] text-center mt-0.5 truncate w-12" style={{ color: 'var(--text-muted)' }}>{p.name}</p>
-                      )}
-                    </div>
-                  ))}
-                </div>
+              </Section>
+            )}
+
+            {layers.length > 1 && (
+              <div className="space-y-1">
+                <LayersPanel
+                  layers={layers} active={active} isMobile showLayers={showLayers}
+                  onToggleLayers={() => setShowLayers(!showLayers)}
+                  onSelect={idx => { setActive(idx); activeRef.current = idx }}
+                  onToggleLock={idx => updateLayer(idx, { locked: !layers[idx].locked })}
+                  onDelete={removeLayer}
+                  onMoveUp={moveLayerUp} onMoveDown={moveLayerDown}
+                />
               </div>
             )}
-            <div className="mb-1.5">
-              <div className="flex items-center justify-between mb-1">
-                <span className="text-[9px] font-medium" style={{ color: 'var(--text-muted)' }}>¿Cuánto te gusta?</span>
-                <div className="flex gap-0.5">
+
+
+            <Section title="Looks rápidos">
+              <div className="col-span-3 flex items-center justify-between">
+                <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>¿Cuánto te gusta?</span>
+                <div className="flex gap-1">
                   {[1, 2, 3, 4, 5].map(star => (
-                    <button key={star} onClick={() => setSavingRating(savingRating === star ? 0 : star)} className="text-[12px]">
-                      {star <= savingRating ? '⭐' : '☆'}
+                    <button key={star} onClick={() => setSavingRating(savingRating === star ? 0 : star)} aria-label={`${star} estrellas`} className="p-0.5">
+                      <Star size={20} style={{ color: star <= savingRating ? '#f59e0b' : 'var(--text-muted)', fill: star <= savingRating ? '#f59e0b' : 'none' }} />
                     </button>
                   ))}
                 </div>
               </div>
-              <button onClick={() => { if (layers.length > 0) { const name = lookName.trim() || `Look ${looks.length + 1}`; saveLook(name) } }} disabled={layers.length === 0} className="w-full py-1.5 rounded-xl text-[10px] font-medium disabled:opacity-40" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)', color: 'var(--text-secondary)' }}>
-                {layers.length > 0 ? `Guardar como look (${looks.length})` : 'Sin prendas para guardar'}
-              </button>
-              <div className="flex gap-1 mt-1">
-                {['casual', 'formal', 'sport', 'party'].map(o => (
-                  <button key={o} onClick={() => setSaveOccasion(saveOccasion === o ? '' : o)} className="flex-1 py-1 rounded-lg text-[8px] font-medium capitalize" style={{ backgroundColor: saveOccasion === o ? 'var(--color-primary)' : 'var(--bg-card)', border: '1px solid var(--border-light)', color: saveOccasion === o ? 'white' : 'var(--text-muted)' }}>
-                    {o}
-                  </button>
+              <div className="col-span-3 flex gap-1.5">
+                {OCCASIONS.map(o => (
+                  <button key={o.k} onClick={() => setSaveOccasion(saveOccasion === o.k ? '' : o.k)} className="flex-1 py-2 rounded-xl text-[11px] font-semibold"
+                    style={{ backgroundColor: saveOccasion === o.k ? 'var(--color-primary, #111114)' : 'var(--bg-secondary, #f2f2f5)', color: saveOccasion === o.k ? 'white' : 'var(--text-secondary)' }}>{o.l}</button>
                 ))}
               </div>
-            </div>
-            <button onClick={() => setStep('select')} className="w-full py-2 rounded-xl text-[10px] font-medium" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)', color: 'var(--text-secondary)' }}>+ Mas prendas</button>
-            <div className="h-2" />
-          </div>
-        </div>
+              <button onClick={() => { const name = lookName.trim() || `Look ${looks.length + 1}`; saveLook(name) }} disabled={layers.length === 0}
+                className="col-span-3 py-3 rounded-2xl text-xs font-bold disabled:opacity-40" style={{ backgroundColor: 'var(--bg-secondary, #f2f2f5)', color: 'var(--text-primary)' }}>
+                Guardar look rápido ({looks.length})
+              </button>
+              {looks.length > 0 && (
+                <div className="col-span-3 flex gap-2 overflow-x-auto pb-1" style={{ scrollbarWidth: 'none' }}>
+                  {looks.map(p => (
+                    <div key={p.id} className="shrink-0 w-16 text-center">
+                      <button onClick={() => { loadLook(p); setShowControls(false) }} aria-label={`Cargar ${p.name}`} className="w-16 h-20 rounded-xl overflow-hidden block" style={{ border: '1px solid var(--border-light)' }}>
+                        {p.thumbnail ? <img alt="" src={p.thumbnail} className="w-full h-full object-cover" /> : <Shirt size={16} className="m-auto" />}
+                      </button>
+                      <p className="text-[9px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>{p.name}</p>
+                      <div className="flex justify-center gap-1 mt-0.5">
+                        <button onClick={() => { const url = `${window.location.origin}/look/${p.id}`; const text = `Mira mi look "${p.name}" en EstiloVivo ${url}`; if (navigator.share) navigator.share({ title: p.name, text, url }).catch(() => {}); else window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank') }} aria-label={`Compartir ${p.name}`} className="p-1"><Share2 size={12} style={{ color: 'var(--text-secondary)' }} /></button>
+                        <button onClick={() => deleteLook(p.id)} aria-label={`Eliminar ${p.name}`} className="p-1"><Trash2 size={12} style={{ color: '#ef4444' }} /></button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Section>
+          </Sheet>
+        )}
 
-        <div className="flex gap-1.5 px-3 py-1.5 shrink-0">
-          <button onClick={undo} disabled={histIdx <= 0} className="p-1.5 rounded-lg disabled:opacity-30" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)' }} title="Deshacer (Ctrl+Z)"><Undo2 size={12} style={{ color: 'var(--text-secondary)' }} /></button>
-          <button onClick={redo} disabled={histIdx >= history.length - 1} className="p-1.5 rounded-lg disabled:opacity-30" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)' }} title="Rehacer (Ctrl+Shift+Z)"><Redo2 size={12} style={{ color: 'var(--text-secondary)' }} /></button>
-          <button onClick={() => { setDarkBg(!darkBg); setZoom(1); setPan({ x: 0, y: 0 }) }} className="p-1.5 rounded-lg" style={{ backgroundColor: darkBg ? 'var(--color-primary)' : 'var(--bg-card)', border: '1px solid var(--border-light)', color: darkBg ? 'white' : 'var(--text-secondary)' }} title={darkBg ? 'Fondo claro' : 'Fondo oscuro'}>{darkBg ? <Sun size={12} /> : <Moon size={12} />}</button>
-          {zoom > 1 && <button onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }) }} className="p-1.5 rounded-lg" style={{ backgroundColor: 'var(--color-primary)', border: '1px solid var(--color-primary)', color: 'white' }} title="Reset zoom"><ZoomOut size={12} /></button>}
-          {zoom > 1 && <span className="px-1.5 py-0.5 rounded-lg text-[9px] font-medium" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)', color: 'var(--text-secondary)' }}>{Math.round(zoom * 100)}%</span>}
-          <button onClick={() => { if (savedLook) { setCompareView(true) } else { setSavedLook({ layers: layers.map(l => ({ ...l })), bodyUrl: bodyUrl! }); successImpact() } }} className="p-1.5 rounded-lg" style={{ backgroundColor: savedLook ? 'var(--color-primary)' : 'var(--bg-card)', border: '1px solid var(--border-light)', color: savedLook ? 'white' : 'var(--text-secondary)' }} title={savedLook ? 'Comparar looks' : 'Guardar Look A'}><Columns size={12} /></button>
-          <div className="flex-1" />
-          {RES_OPTIONS.map(r => (
-            <button key={r.k} onClick={() => setExportRes(r.k)} className="px-2 py-1 rounded-lg text-[9px] font-medium" style={{ backgroundColor: exportRes === r.k ? 'var(--color-primary)' : 'var(--bg-card)', border: `1px solid ${exportRes === r.k ? 'var(--color-primary)' : 'var(--border-light)'}`, color: exportRes === r.k ? 'white' : 'var(--text-secondary)' }} title={r.desc}>{r.l}</button>
-          ))}
-        </div>
-
-        <div className="flex gap-2 p-3 border-t shrink-0" style={{ borderColor: 'var(--border-light)' }}>
-          <button onClick={() => { setStep('select'); setActive(-1) }} className="flex-1 py-2.5 rounded-xl text-xs font-medium" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)', color: 'var(--text-secondary)' }}>Volver</button>
-          <button onClick={() => setMirror(!mirror)} className="py-2.5 px-3 rounded-xl text-xs font-medium" style={{ backgroundColor: mirror ? 'var(--color-primary)' : 'var(--bg-card)', border: '1px solid var(--border-light)', color: mirror ? 'white' : 'var(--text-secondary)' }} title="Espejo">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 3v18M17 7l-5-4-5 4"/></svg>
-          </button>
-          <button onClick={() => { setCompareMode(!compareMode); setComparePos(50) }} className="py-2.5 px-3 rounded-xl text-xs font-medium" style={{ backgroundColor: compareMode ? 'var(--color-primary)' : 'var(--bg-card)', border: '1px solid var(--border-light)', color: compareMode ? 'white' : 'var(--text-secondary)' }} title="Comparar">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>
-          </button>
-          <button onClick={downloadImage} disabled={!bodyUrl || layers.length === 0} className="py-2.5 px-3 rounded-xl text-xs font-medium disabled:opacity-40" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)', color: 'var(--text-secondary)' }} title="Descargar imagen">
-            <Download size={14} />
-          </button>
-          <button onClick={() => setShowShareOptions(!showShareOptions)} disabled={!bodyUrl || layers.length === 0} className="py-2.5 px-3 rounded-xl text-xs font-medium disabled:opacity-40" style={{ backgroundColor: showShareOptions ? 'var(--color-primary)' : 'var(--bg-card)', border: '1px solid var(--border-light)', color: showShareOptions ? 'white' : 'var(--text-secondary)' }} title="Compartir">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
-          </button>
-          <button onClick={() => { if (!showNameInput) { setShowNameInput(true) } else { save(false) } }} disabled={!bodyUrl || layers.length === 0} className="py-2.5 px-3 rounded-xl text-xs font-semibold text-white disabled:opacity-40" style={{ backgroundColor: 'var(--color-primary)' }}><Save size={12} /></button>
-        </div>
+        {/* ── Compartir ── */}
         {showShareOptions && (
-          <div className="px-3 pb-2 shrink-0">
-            <div className="rounded-xl p-2 flex gap-1.5" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)' }}>
-              <button onClick={() => { shareOutfit(); setShowShareOptions(false) }} className="flex-1 py-2 rounded-lg text-[10px] font-medium" style={{ backgroundColor: 'var(--color-primary)', color: 'white' }}>
-                Compartir imagen
-              </button>
-              <button onClick={() => { shareToSocial(); setShowShareOptions(false) }} className="flex-1 py-2 rounded-lg text-[10px] font-medium" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)', color: 'var(--text-secondary)' }}>
-                Compartir link
-              </button>
-            </div>
-          </div>
+          <Sheet title="Compartir" onClose={() => setShowShareOptions(false)}>
+            <Section title="">
+              <Tile label="Imagen del look" onClick={() => { shareOutfit(); setShowShareOptions(false) }}><Image size={22} /></Tile>
+              <Tile label="Enlace" onClick={() => { shareToSocial(); setShowShareOptions(false) }}><Link2 size={22} /></Tile>
+              <Tile label="Descargar" onClick={() => { downloadImage(); setShowShareOptions(false) }}><Download size={22} /></Tile>
+            </Section>
+          </Sheet>
         )}
+
+        {/* ── Guardar en tus looks ── */}
         {showNameInput && (
-          <div className="px-3 pb-2 shrink-0">
-            <div className="flex gap-2">
-              <input type="text" value={lookName} onChange={e => setLookName(e.target.value)} placeholder="Nombre del look..." autoFocus
-                onKeyDown={e => { if (e.key === 'Enter') { save(false); setShowNameInput(false) } if (e.key === 'Escape') setShowNameInput(false) }}
-                className="flex-1 px-3 py-2 rounded-xl text-xs" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)', color: 'var(--text-primary)' }} />
-              <button onClick={() => { save(false); setShowNameInput(false) }} className="px-3 py-2 rounded-xl text-xs font-semibold text-white" style={{ backgroundColor: 'var(--color-primary)' }}>Guardar</button>
-              <button onClick={() => setShowNameInput(false)} className="px-3 py-2 rounded-xl text-xs" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)', color: 'var(--text-secondary)' }}>Cancelar</button>
-            </div>
-          </div>
+          <Sheet title="Guardar look" onClose={() => setShowNameInput(false)}>
+            <input type="text" value={lookName} onChange={e => setLookName(e.target.value)} placeholder="Nombre del look (opcional)" autoFocus maxLength={60}
+              onKeyDown={e => { if (e.key === 'Enter') { setShowNameInput(false); save(false) } }}
+              className="w-full px-4 py-3 rounded-2xl text-sm" style={{ backgroundColor: 'var(--bg-secondary, #f2f2f5)', border: '1px solid var(--border-light)', color: 'var(--text-primary)' }} />
+            <button onClick={() => { setShowNameInput(false); save(false) }} className="w-full h-12 rounded-full text-sm font-bold text-white flex items-center justify-center gap-2" style={{ backgroundColor: 'var(--color-primary, #111114)' }}>
+              <Save size={18} /> Guardar en mis looks
+            </button>
+          </Sheet>
         )}
-        </>)}
       </div>
     )
   }
@@ -1621,11 +1651,11 @@ export default function VirtualTryOn({ garments, onClose, user }: Props) {
         </div>
         <div className="px-3 mb-1 flex items-center gap-2">
           <div className="flex-1 text-center text-[10px] font-medium py-1 rounded-lg" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)', color: 'var(--text-secondary)' }}>Look A (guardado)</div>
-          <div className="flex-1 text-center text-[10px] font-medium py-1 rounded-lg" style={{ backgroundColor: 'var(--color-primary)', border: '1px solid var(--color-primary)', color: 'white' }}>Look B (actual)</div>
+          <div className="flex-1 text-center text-[10px] font-medium py-1 rounded-lg" style={{ backgroundColor: 'var(--color-primary, #111114)', border: '1px solid var(--color-primary, #111114)', color: 'white' }}>Look B (actual)</div>
         </div>
         <div className="flex gap-2 p-3 border-t" style={{ borderColor: 'var(--border-light)' }}>
           <button onClick={() => setCompareView(false)} className="flex-1 py-2.5 rounded-xl text-xs font-medium" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)', color: 'var(--text-secondary)' }}>Volver</button>
-          <button onClick={() => { setCompareView(false); setSavedLook(null) }} className="flex-1 py-2.5 rounded-xl text-xs font-semibold text-white" style={{ backgroundColor: 'var(--color-primary)' }}>Confirmar</button>
+          <button onClick={() => { setCompareView(false); setSavedLook(null) }} className="flex-1 py-2.5 rounded-xl text-xs font-semibold text-white" style={{ backgroundColor: 'var(--color-primary, #111114)' }}>Confirmar</button>
         </div>
       </div>
     )
@@ -1633,18 +1663,61 @@ export default function VirtualTryOn({ garments, onClose, user }: Props) {
 
   const SSaving = () => (
     <div className="flex-1 flex flex-col items-center justify-center gap-4">
-      <div className="w-12 h-12 rounded-full border-[3px] border-t-transparent animate-spin" style={{ borderColor: 'var(--color-primary)', borderTopColor: 'transparent' }} />
+      <div className="w-12 h-12 rounded-full border-[3px] border-t-transparent animate-spin" style={{ borderColor: 'var(--color-primary, #111114)', borderTopColor: 'transparent' }} />
       <p className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>Guardando...</p>
     </div>
   )
 
+  const shareStory = async () => {
+    if (!savedImage) return
+    try {
+      const date = new Date().toLocaleDateString('es', { day: 'numeric', month: 'long', year: 'numeric' })
+      const blob = await makeLookStory(savedImage, savedName, date, themeAccent())
+      const file = new File([blob], 'mi-look.png', { type: 'image/png' })
+      if (navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ files: [file], title: savedName })
+      } else {
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url; a.download = 'mi-look.png'
+        document.body.appendChild(a); a.click(); a.remove()
+        URL.revokeObjectURL(url)
+        setToast('Imagen descargada: súbela a tus historias'); setTimeout(() => setToast(null), 2500)
+      }
+      successImpact()
+    } catch (e: any) {
+      if (e?.name !== 'AbortError') { errorImpact(); setToast('No se pudo preparar la imagen'); setTimeout(() => setToast(null), 2500) }
+    }
+  }
+
   const SSaved = () => (
-    <div className="flex-1 flex flex-col items-center justify-center gap-4 px-6">
-      <div className="w-16 h-16 rounded-full flex items-center justify-center" style={{ backgroundColor: 'rgba(34,197,94,0.1)' }}><span className="text-2xl" style={{ color: '#22c55e' }}>✓</span></div>
-      <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Look guardado</p>
-      <div className="flex gap-2 w-full max-w-xs">
-        <button onClick={onClose} className="flex-1 py-2.5 rounded-xl text-xs font-medium" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-light)', color: 'var(--text-secondary)' }}>Cerrar</button>
-        <button onClick={() => { setStep('select'); setLayers([]); setActive(-1) }} className="flex-1 py-2.5 rounded-xl text-xs font-semibold text-white" style={{ backgroundColor: 'var(--color-primary)' }}>Nuevo look</button>
+    <div className="flex-1 overflow-y-auto flex flex-col items-center px-6 py-6 gap-5"
+      style={{ background: 'radial-gradient(120% 70% at 50% 0%, color-mix(in srgb, var(--color-primary, #ff4d94) 18%, #ffffff), #ffffff)' }}>
+      <ConfettiOverlay active={confetti} color={themeAccent()} onFinish={() => setConfetti(false)} />
+      <p className="font-serif italic text-3xl" style={{ color: 'var(--text-primary)' }}>¡Look guardado!</p>
+      {savedImage && (
+        <figure className="ev-polaroid bg-white p-3 pb-4 shadow-xl w-full max-w-[280px]" style={{ borderRadius: 6 }}>
+          <div className="rounded-sm overflow-hidden" style={{ backgroundColor: '#f3f3f5', aspectRatio: '3 / 4' }}>
+            <img alt={`Look ${savedName}`} src={savedImage} className="w-full h-full object-contain" />
+          </div>
+          <figcaption className="text-center mt-3">
+            <span className="block font-serif italic text-2xl leading-tight truncate" style={{ color: '#1a1a1f' }}>{savedName}</span>
+            <span className="block text-[11px] mt-0.5" style={{ color: '#8a8a93' }}>{new Date().toLocaleDateString('es', { day: 'numeric', month: 'long', year: 'numeric' })}</span>
+          </figcaption>
+        </figure>
+      )}
+      <div className="w-full max-w-xs space-y-2">
+        <button onClick={shareStory} className="w-full h-14 rounded-full text-sm font-bold text-white flex items-center justify-center gap-2 shadow-md" style={{ backgroundColor: 'var(--color-primary, #111114)' }}>
+          <Share2 size={18} /> Compartir en historias
+        </button>
+        <div className="grid grid-cols-2 gap-2">
+          <button onClick={() => { setStep('select'); setLayers([]); setActive(-1); setSavedImage(null) }} className="h-12 rounded-full text-xs font-bold flex items-center justify-center gap-1.5" style={{ backgroundColor: 'var(--bg-secondary, #f2f2f5)', color: 'var(--text-primary)' }}>
+            <Plus size={16} /> Nuevo look
+          </button>
+          <button onClick={onClose} className="h-12 rounded-full text-xs font-bold flex items-center justify-center gap-1.5" style={{ backgroundColor: 'var(--bg-secondary, #f2f2f5)', color: 'var(--text-primary)' }}>
+            <X size={16} /> Cerrar
+          </button>
+        </div>
       </div>
     </div>
   )
@@ -1658,15 +1731,20 @@ export default function VirtualTryOn({ garments, onClose, user }: Props) {
         <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>{titles[step]}</h2>
         <div className="w-8" />
       </div>
-      {step === 'guide' && <SGuide />}
-      {step === 'photo' && <SPhoto />}
-      {step === 'select' && <SSelect />}
-      {step === 'tryon' && !compareView && <STryon />}
-      {step === 'tryon' && compareView && <SCompare />}
-      {step === 'saving' && <SSaving />}
-      {step === 'saved' && <SSaved />}
+      {step === 'guide' && SGuide()}
+      {step === 'photo' && SPhoto()}
+      {step === 'select' && SSelect()}
+      {step === 'tryon' && !compareView && STryon()}
+      {step === 'tryon' && compareView && SCompare()}
+      {step === 'saving' && SSaving()}
+      {step === 'saved' && SSaved()}
+      {retouch && (
+        <React.Suspense fallback={null}>
+          <GarmentRetouch source={retouch.source} cutout={retouch.cutout} onCancel={() => setRetouch(null)} onDone={({ tight }) => applyRetouch(tight)} />
+        </React.Suspense>
+      )}
       {toast && (
-        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl text-xs font-medium text-white z-[210] shadow-lg" style={{ backgroundColor: 'var(--color-primary)' }}>
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl text-xs font-medium text-white z-[210] shadow-lg" style={{ backgroundColor: 'var(--color-primary, #111114)' }}>
           {toast}
         </div>
       )}
@@ -1679,7 +1757,7 @@ export default function VirtualTryOn({ garments, onClose, user }: Props) {
       )}
       {previewLook && (
         <div className="fixed inset-0 z-[210] flex items-center justify-center bg-black/60" onClick={() => { setPreviewLook(null); setLongPressId(null) }}>
-          <div className="rounded-xl overflow-hidden shadow-2xl" style={{ border: '2px solid var(--color-primary)' }}>
+          <div className="rounded-xl overflow-hidden shadow-2xl" style={{ border: '2px solid var(--color-primary, #111114)' }}>
             <img alt="Vista previa del look" src={previewLook.thumbnail} className="w-40 h-56 object-cover" />
           </div>
           <p className="absolute bottom-10 text-white text-xs font-medium">{previewLook.name}</p>

@@ -31,7 +31,7 @@ export default defineConfig(({ mode }) => {
             cleanupOutdatedCaches: true,
             skipWaiting: true,
             clientsClaim: true,
-            globIgnores: ['**/ort-wasm-simd-threaded.jsep-*.wasm', '**/human-*', '**/tf-*', '**/tensorflow-*', '**/mediapipe-*', '**/pose-detection-*'],
+            globIgnores: ['**/ort-wasm-simd-threaded.jsep-*.wasm', '**/human-*', '**/tf-*', '**/tensorflow-*', '**/mediapipe-*', '**/pose-detection-*', '**/vision_wasm*', '**/vision_bundle*', '**/clothesSegmenter-*', '**/selfie_multiclass*', '**/magic_touch*', '**/objectSegmenter-*'],
             // Páginas que sirve el servidor (no la web): el service worker no debe sustituirlas por index.html
             navigateFallbackDenylist: [/^\/api\//, /^\/moderacion\//, /^\/privacidad/, /^\/privacy-policy/, /^\/eliminar-cuenta/, /^\/delete-account/, /^\/\.well-known\//],
             runtimeCaching: [
@@ -107,7 +107,7 @@ export default defineConfig(({ mode }) => {
           external: (id) => {
             // Estos dos tienen sustituto propio (alias): se empaquetan, nunca externos
             if (id === '@mediapipe/pose' || id === '@tensorflow/tfjs-backend-webgpu') return false;
-            const installedMediapipe = ['@mediapipe/selfie_segmentation'];
+            const installedMediapipe = ['@mediapipe/selfie_segmentation', '@mediapipe/tasks-vision'];
             const installedTfjs = ['@tensorflow/tfjs-backend-cpu', '@tensorflow/tfjs-backend-webgl', '@tensorflow/tfjs-converter', '@tensorflow/tfjs-core'];
             if (id.startsWith('@mediapipe/') && !installedMediapipe.some(p => id === p || id.startsWith(p + '/'))) return true;
             if (id.startsWith('@tensorflow/') && !installedTfjs.some(p => id === p || id.startsWith(p + '/'))) return true;

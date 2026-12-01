@@ -16,6 +16,8 @@ import WashingMachineDrop, { useWashDrag } from '../components/WashingMachineDro
 import { SellerDeclarationDialog } from '../components/MarketplaceDialogs';
 import { useGlobalState } from '../src/context/GlobalStateContext';
 import { zoomableProps } from '../components/ImageZoom';
+import { categoryOf } from '../src/utils/garmentCategories';
+const ExtractGarmentsModal = lazy(() => import('../components/ExtractGarmentsModal'));
 
 interface WardrobeProps {
   garments: Garment[];
@@ -116,6 +118,7 @@ const Wardrobe: React.FC<WardrobeProps> = ({
 
   // Add Modal
   const [isAdding, setIsAdding] = useState(false);
+  const [isExtracting, setIsExtracting] = useState(false);
   const [newImage, setNewImage] = useState<string | null>(null);
   const [newFile, setNewFile] = useState<File | null>(null);
   const [newName, setNewName] = useState('');
@@ -196,7 +199,8 @@ const Wardrobe: React.FC<WardrobeProps> = ({
     let items = [...garments];
 
     // Category filter
-    if (filter !== 'all') items = items.filter(g => g.type === filter);
+    // Misma regla que la app: los tipos antiguos («camiseta», «pantalón»…) también entran en su categoría
+    if (filter !== 'all') items = items.filter(g => categoryOf(g.type) === filter);
 
     // Season filter
     if (seasonFilter !== 'all') items = items.filter(g => g.season === seasonFilter);
@@ -244,16 +248,8 @@ const Wardrobe: React.FC<WardrobeProps> = ({
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = { all: garments.length };
     garments.forEach(g => {
-      const t = (g.type || '').toLowerCase();
-      if (/top|camis|blusa|shirt|polo|sweater|jersey/.test(t)) counts.top = (counts.top || 0) + 1;
-      else if (/bottom|pantal|falda|short|jean|trouser/.test(t)) counts.bottom = (counts.bottom || 0) + 1;
-      else if (/shoe|zapat|bota|sandal|boot/.test(t)) counts.shoes = (counts.shoes || 0) + 1;
-      else if (/outer|chaqueta|abrigo|saco|jacket|coat/.test(t)) counts.outerwear = (counts.outerwear || 0) + 1;
-      else if (/accesorio|sombrero|gorra|bolso|gafas|collar/.test(t)) counts.accessories = (counts.accessories || 0) + 1;
-      else if (/dress|vestido|enterizo/.test(t)) counts.dress = (counts.dress || 0) + 1;
-      else if (/conjunto|set/.test(t)) counts.set = (counts.set || 0) + 1;
-      else if (/baño|swim/.test(t)) counts.swimwear = (counts.swimwear || 0) + 1;
-      else if (/deport|sport|activ/.test(t)) counts.activewear = (counts.activewear || 0) + 1;
+      const c = categoryOf(g.type);
+      counts[c] = (counts[c] || 0) + 1;
     });
     return counts;
   }, [garments]);
@@ -1038,6 +1034,17 @@ const Wardrobe: React.FC<WardrobeProps> = ({
         </div>
       )}
 
+      {/* EXTRAER PRENDAS DE UNA FOTO DE CUERPO ENTERO */}
+      {isExtracting && (
+        <Suspense fallback={null}>
+          <ExtractGarmentsModal
+            categories={CATEGORIES.filter(c => c.id !== 'all')}
+            onAdd={(g, file) => onAddGarment(g, file)}
+            onClose={() => setIsExtracting(false)}
+          />
+        </Suspense>
+      )}
+
       {/* ADD GARMENT MODAL */}
       {isAdding && (
         <div className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
@@ -1082,6 +1089,13 @@ const Wardrobe: React.FC<WardrobeProps> = ({
                     {addPhotoError && (
                       <p className="text-xs text-red-500 font-medium text-center">{addPhotoError}</p>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => { resetAddModal(); setIsExtracting(true); }}
+                      className="w-full max-w-xs py-2.5 rounded-xl border-2 border-primary text-primary text-xs font-bold hover:bg-primary hover:text-white transition-colors"
+                    >
+                      ¿Foto con la ropa puesta? Extrae cada prenda
+                    </button>
                   </div>
                 ) : (
                   <div className="relative w-full aspect-[4/3] rounded-2xl overflow-hidden">

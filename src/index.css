@@ -298,6 +298,14 @@ html[style*="font-size: 18px"] .text-xs { font-size: 13px !important; }
 @keyframes slideInLeft { from { transform: translateX(-100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
 @keyframes slideOutRight { from { transform: translateX(0); opacity: 1; } to { transform: translateX(100%); opacity: 0; } }
 @keyframes slideOutUp { from { transform: translateY(0); opacity: 1; } to { transform: translateY(-100%); opacity: 0; } }
+/* Probador: la prenda «cae» sobre el cuerpo, la percha se balancea y la polaroid aparece */
+@keyframes evDrop { 0% { translate: 0 -48px; opacity: 0; } 70% { translate: 0 6px; opacity: 1; } 100% { translate: 0 0; opacity: 1; } }
+@keyframes evSwing { 0% { rotate: 0deg; } 25% { rotate: 7deg; } 55% { rotate: -5deg; } 80% { rotate: 2deg; } 100% { rotate: 0deg; } }
+@keyframes evPolaroid { 0% { transform: translateY(40px) rotate(4deg) scale(0.92); opacity: 0; } 100% { transform: translateY(0) rotate(-2deg) scale(1); opacity: 1; } }
+.ev-drop { animation: evDrop 0.55s cubic-bezier(.2,.8,.3,1.2) both; }
+.ev-swing { animation: evSwing 0.7s ease-out; transform-origin: 50% -14px; }
+.ev-polaroid { animation: evPolaroid 0.6s cubic-bezier(.2,.8,.3,1.1) both; }
+@media (prefers-reduced-motion: reduce) { .ev-drop, .ev-swing, .ev-polaroid { animation: none; } }
 @keyframes slideUp { from { transform: translateY(30px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
 @keyframes pulseSoft { 0%, 100% { opacity: 0.6; } 50% { opacity: 1; } }
 @keyframes shimmer { 0% { background-position: -200px 0; } 100% { background-position: 200px 0; } }

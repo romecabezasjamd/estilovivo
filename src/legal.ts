@@ -6,7 +6,7 @@
 // Los datos del responsable NO van en el código (el repositorio es público): salen de la variable de entorno
 // DATA_CONTROLLER (p. ej. "Nombre Apellidos, DNI 00000000X, dirección"), que se edita en Coolify.
 
-export const POLICY_UPDATED = '18 de noviembre de 2026';
+export const POLICY_UPDATED = '1 de diciembre de 2026';
 
 export interface PolicySection {
   title: string;
@@ -50,6 +50,7 @@ export function policySections(controller: string, email: string): PolicySection
         'Enviarte avisos al móvil y por correo: tu consentimiento, que puedes retirar en Perfil › Ajustes o en los ajustes del móvil.',
         'Aviso "Tu look de hoy" cada mañana: solo llega si has dado permiso de notificaciones al móvil (tu consentimiento) y lo puedes desactivar cuando quieras en Perfil › Ajustes › Avisos en el móvil o en los ajustes de Android. Lo genera el propio móvil, sin enviar nada a nuestros servidores, y no contiene publicidad.',
         'Votaciones «¿Cuál me pongo?»: al crear una, los dos looks elegidos pasan a ser públicos y la comunidad puede votar. Quien vota no aparece con su nombre: solo se muestran los porcentajes, y solo después de votar o cuando la votación termina. Puedes borrarla cuando quieras (ejecución del contrato).',
+        'Recorte de ropa, «Extraer prendas» y «Retocar»: cuando subes una foto con la ropa puesta (también la foto de un conjunto de una tienda), separamos la ropa del fondo, la cara y la piel con modelos de inteligencia artificial de Google (MediaPipe; para las prendas sueltas, «Magic Touch») que funcionan dentro de tu dispositivo. Los modelos se descargan de nuestro propio servidor y la foto no se envía a Google ni a terceros; solo se suben las prendas que decides guardar en tu armario. Si usas la foto de una tienda, es para tu uso personal: no la publiques en la comunidad ni en la tienda.',
         'Widget «Look de hoy» y «Antes de comprar» (app Android): funcionan en tu propio móvil. El widget guarda en el móvil una imagen del look del día, que se borra al cerrar sesión. En «Antes de comprar», la foto de la prenda se analiza en el móvil para estimar su color y compararla con tu armario; no se sube a nuestros servidores ni a terceros.',
         'Usar la cámara, la galería y la ubicación: solo con tu permiso y para la función que estás usando.',
         'Mantener la plataforma segura y revisar denuncias: interés legítimo en proteger a la comunidad. Las denuncias las revisa una persona del equipo con permiso de administración, que puede retirar contenido, anular participaciones en retos o suspender cuentas. Si te afecta, te explicamos el motivo y cómo reclamar (Reglamento de Servicios Digitales de la UE). Cada acción queda registrada.',
