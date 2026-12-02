@@ -1,6 +1,7 @@
 ﻿# Configura las copias de seguridad diarias de Estilo Vivo en este ordenador:
 #   1. Te pregunta en qué carpeta guardarlas (mejor dentro de OneDrive o Google Drive).
 #   2. Te pide el BACKUP_TOKEN (el mismo que pusiste en Coolify) y lo guarda cifrado con tu usuario de Windows.
+#   2b. (Opcional) Te pide un token de GitHub para subir también cada copia a tu repositorio privado.
 #   3. Crea una tarea diaria en el Programador de tareas.
 #   4. Hace una primera copia para comprobar que todo funciona.
 # Puedes volver a ejecutarlo cuando quieras para cambiar la carpeta, la hora o el token.
@@ -8,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 $ConfigDir = Join-Path $env:LOCALAPPDATA 'EstiloVivo'
 $ConfigFile = Join-Path $ConfigDir 'copias.json'
 $TokenFile = Join-Path $ConfigDir 'token.xml'
+$TokenGitHubFile = Join-Path $ConfigDir 'github.xml'
 $Script = Join-Path $ConfigDir 'descargar-copia.ps1'
 $Origen = Join-Path $PSScriptRoot 'descargar-copia.ps1'
 $NombreTarea = 'Estilo Vivo - copia de seguridad diaria'
@@ -52,8 +54,38 @@ if ($seguro.Length -gt 0) {
   exit 1
 }
 
+# ---------- 2b. GitHub (opcional) ----------
+Write-Host ''
+Write-Host '2b) (Opcional) Subir también cada copia a tu repositorio privado de GitHub.'
+Write-Host '    Necesitas un token "fine-grained" con acceso SOLO al repositorio de copias y el permiso'
+Write-Host '    "Contents: Read and write". No se verá al escribirlo.'
+$repo = if ($anterior -and $anterior.repo) { [string]$anterior.repo } else { 'andrears19496/estilovivo-copias' }
+if (Test-Path $TokenGitHubFile) {
+  Write-Host '    Ya hay uno guardado: pulsa Intro sin escribir nada para mantenerlo, o escribe NO para dejar de subir a GitHub.'
+} else {
+  Write-Host '    Pulsa Intro sin escribir nada si no quieres subirlas a GitHub.'
+}
+$seguroGh = Read-Host '    Token de GitHub' -AsSecureString
+$bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($seguroGh)
+$esNo = ([Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)).Trim().ToUpper() -eq 'NO'
+[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+if ($esNo) {
+  if (Test-Path $TokenGitHubFile) { Remove-Item $TokenGitHubFile -Force }
+  Write-Host '    OK: las copias ya no se subirán a GitHub.' -ForegroundColor Green
+} elseif ($seguroGh.Length -gt 0) {
+  $seguroGh | Export-Clixml -Path $TokenGitHubFile
+  Write-Host '    OK: guardado cifrado.' -ForegroundColor Green
+}
+if (Test-Path $TokenGitHubFile) {
+  $otroRepo = Read-Host "    Repositorio: pulsa Intro para usar [$repo] o escribe otro (usuario/nombre)"
+  if (-not [string]::IsNullOrWhiteSpace($otroRepo)) { $repo = $otroRepo.Trim() }
+  Write-Host '    Acuérdate de desactivar en GitHub el flujo «Copia diaria» (Actions › Copia diaria › … › Disable workflow).'
+} else {
+  Write-Host '    Sin GitHub: las copias se guardan solo en tu carpeta.'
+}
+
 # ---------- Guardar configuración y script ----------
-$json = @{ destino = $destino; url = $url } | ConvertTo-Json
+$json = @{ destino = $destino; url = $url; repo = $repo } | ConvertTo-Json
 [System.IO.File]::WriteAllText($ConfigFile, $json, (New-Object System.Text.UTF8Encoding($true)))
 Copy-Item -Path $Origen -Destination $Script -Force
 
@@ -64,7 +96,7 @@ if ([string]::IsNullOrWhiteSpace($hora)) { $hora = '14:00' }
 $accion = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Script`""
 $disparador = New-ScheduledTaskTrigger -Daily -At $hora
 $ajustes = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RunOnlyIfNetworkAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2)
-Register-ScheduledTask -TaskName $NombreTarea -Action $accion -Trigger $disparador -Settings $ajustes -Description 'Descarga una copia cifrada de Estilo Vivo y conserva las 30 últimas.' -Force | Out-Null
+Register-ScheduledTask -TaskName $NombreTarea -Action $accion -Trigger $disparador -Settings $ajustes -Description 'Descarga una copia cifrada de Estilo Vivo, la sube a GitHub si está configurado y conserva las 30 últimas.' -Force | Out-Null
 Write-Host "   OK: tarea '$NombreTarea' programada cada día a las $hora." -ForegroundColor Green
 
 # ---------- 4. Primera copia ----------

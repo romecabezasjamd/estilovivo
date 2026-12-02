@@ -5,11 +5,17 @@
 # Configuración (la crea programar-copias.ps1, NO está en el repositorio):
 #   %LOCALAPPDATA%\EstiloVivo\copias.json   carpeta de destino y dirección del servidor
 #   %LOCALAPPDATA%\EstiloVivo\token.xml     el BACKUP_TOKEN, cifrado con tu usuario de Windows (solo tú puedes leerlo)
+#   %LOCALAPPDATA%\EstiloVivo\github.xml    (opcional) token de GitHub, cifrado igual: si existe, la copia se sube
+#                                           también como Release a tu repositorio privado (copias.json › repo)
 param(
   [string]$Destino,
   [string]$Url,
   [int]$Conservar = 30,
-  [string]$ArchivoToken  # solo para pruebas: otro archivo de token
+  [string]$ArchivoToken,  # solo para pruebas: otro archivo de token
+  [string]$ArchivoTokenGitHub,  # solo para pruebas: otro archivo de token de GitHub
+  [string]$Repo,  # usuario/repositorio de GitHub; por defecto el de copias.json
+  [string]$ApiGitHub = 'https://api.github.com',  # solo para pruebas
+  [string]$SubidasGitHub = 'https://uploads.github.com'  # solo para pruebas
 )
 
 $ErrorActionPreference = 'Stop'
@@ -138,4 +144,97 @@ if ($copias.Count -gt $Conservar) {
 Get-ChildItem -Path $Destino -Filter '*.descargando' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 $aviso = Join-Path $Destino 'ULTIMA-COPIA-FALLO.txt'
 if (Test-Path $aviso) { Remove-Item $aviso -Force -ErrorAction SilentlyContinue }
+
+# ---------- Subir también a GitHub (opcional) ----------
+# La copia ya está a salvo en la carpeta; si GitHub falla, se avisa pero no se pierde nada.
+$TokenGitHubFile = if ($ArchivoTokenGitHub) { $ArchivoTokenGitHub } else { Join-Path $ConfigDir 'github.xml' }
+$repo = if ($Repo) { $Repo } elseif ($config -and $config.repo) { [string]$config.repo } else { $null }
+if (-not $repo -or -not (Test-Path $TokenGitHubFile)) {
+  Escribir-Log 'Subida a GitHub no configurada: solo copia local.'
+  exit 0
+}
+$script:Carpeta = $null  # los fallos de GitHub no dejan ULTIMA-COPIA-FALLO.txt: la copia local está bien
+try {
+  $seguroGh = Import-Clixml -Path $TokenGitHubFile
+  $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($seguroGh)
+  $tokenGh = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+  [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+} catch {
+  Fallo 'Copia guardada en tu carpeta, pero no se puede leer el token de GitHub. Vuelve a ejecutar PROGRAMAR-COPIAS.bat.'
+}
+
+$gh = New-Object System.Net.Http.HttpClient
+$gh.Timeout = [TimeSpan]::FromMinutes(60)
+$gh.DefaultRequestHeaders.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue('Bearer', $tokenGh)
+$tokenGh = $null
+$gh.DefaultRequestHeaders.UserAgent.ParseAdd('estilovivo-copias')
+$gh.DefaultRequestHeaders.Accept.ParseAdd('application/vnd.github+json')
+$gh.DefaultRequestHeaders.Add('X-GitHub-Api-Version', '2022-11-28')
+
+function Pedir-GitHub([string]$metodo, [string]$url, $contenido) {
+  $peticion = New-Object System.Net.Http.HttpRequestMessage((New-Object System.Net.Http.HttpMethod($metodo)), $url)
+  if ($contenido) { $peticion.Content = $contenido }
+  $r = $gh.SendAsync($peticion).GetAwaiter().GetResult()
+  $texto = $r.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+  $codigo = [int]$r.StatusCode
+  if ($codigo -ge 300) {
+    $motivo = switch ($codigo) {
+      401 { 'GitHub no acepta el token (401): puede haber caducado. Crea otro y vuelve a ejecutar PROGRAMAR-COPIAS.bat.' }
+      403 { 'El token de GitHub no tiene permiso (403): necesita «Contents: Read and write» sobre el repositorio de copias.' }
+      404 { "GitHub no encuentra el repositorio $repo (404), o el token no tiene acceso a él." }
+      default { "GitHub respondió con el código $codigo." }
+    }
+    throw $motivo
+  }
+  if (-not $texto) { return $null }
+  # En PowerShell 5 una lista JSON llega como un único objeto: al devolverla así se reparte en elementos
+  $datos = ConvertFrom-Json $texto
+  return $datos
+}
+
+try {
+  $etiqueta = [System.IO.Path]::GetFileNameWithoutExtension($nombre)
+  $cuerpo = @{
+    tag_name = $etiqueta
+    name = 'Copia {0} (desde el PC)' -f (Get-Date -Format 'dd/MM/yyyy HH:mm')
+    body = "Copia de seguridad cifrada de Estilo Vivo. Para abrirla: node server/scripts/restaurar-copia.mjs $nombre <carpeta> (pide BACKUP_PASSWORD)."
+  } | ConvertTo-Json
+  $json = New-Object System.Net.Http.StringContent($cuerpo, [System.Text.Encoding]::UTF8, 'application/json')
+  Escribir-Log "Subiendo la copia a GitHub ($repo)..."
+  $release = Pedir-GitHub 'POST' "$ApiGitHub/repos/$repo/releases" $json
+
+  $flujo = [System.IO.File]::OpenRead($final)
+  try {
+    $binario = New-Object System.Net.Http.StreamContent($flujo)
+    $binario.Headers.ContentType = New-Object System.Net.Http.Headers.MediaTypeHeaderValue('application/octet-stream')
+    try {
+      [void](Pedir-GitHub 'POST' "$SubidasGitHub/repos/$repo/releases/$($release.id)/assets?name=$([Uri]::EscapeDataString($nombre))" $binario)
+    } catch {
+      # Sin el archivo, la Release no sirve: se borra para no dejarla vacía
+      try { [void](Pedir-GitHub 'DELETE' "$ApiGitHub/repos/$repo/releases/$($release.id)" $null) } catch { }
+      try { [void](Pedir-GitHub 'DELETE' "$ApiGitHub/repos/$repo/git/refs/tags/$etiqueta" $null) } catch { }
+      throw
+    }
+  } finally { $flujo.Dispose() }
+  Escribir-Log "Copia subida a GitHub: $etiqueta"
+
+  # Conservar en GitHub solo las más recientes (Release + etiqueta, sin dejar rastro)
+  $todas = @()
+  $pagina = 1
+  do {
+    $lote = @(Pedir-GitHub 'GET' "$ApiGitHub/repos/$repo/releases?per_page=100&page=$pagina" $null)
+    $todas += $lote
+    $pagina++
+  } while ($lote.Count -eq 100)
+  $viejas = $todas | Where-Object { $_.tag_name -like 'estilovivo-copia-*' } | Sort-Object tag_name -Descending | Select-Object -Skip $Conservar
+  foreach ($v in $viejas) {
+    [void](Pedir-GitHub 'DELETE' "$ApiGitHub/repos/$repo/releases/$($v.id)" $null)
+    try { [void](Pedir-GitHub 'DELETE' "$ApiGitHub/repos/$repo/git/refs/tags/$($v.tag_name)" $null) } catch { }
+    Escribir-Log "Borrada de GitHub la copia antigua: $($v.tag_name)"
+  }
+} catch {
+  Fallo "Copia guardada en tu carpeta, pero no se pudo subir a GitHub: $($_.Exception.GetBaseException().Message)"
+} finally {
+  $gh.Dispose()
+}
 exit 0
