@@ -473,6 +473,17 @@ function Challenges({ need2fa, act, setAsk }: Common & { act: ActFn; setAsk: (a:
 function Crashes({ need2fa, act }: Common & { act: ActFn }) {
   const { data, error, reload } = useAdminData<any[]>('/admin/crashes', need2fa);
   const [open, setOpen] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+  const copy = async (c: any) => {
+    const text = `${c.title}\n${c.source === 'web' ? 'Web' : 'App'} · versiones ${c.versions.join(', ') || '?'} · último ${fmt(c.lastAt)}${c.device ? ` · ${c.device}` : ''}\n\n${c.trace}`;
+    try { await navigator.clipboard.writeText(text); }
+    catch {
+      // Sin permiso de portapapeles: copia con un cuadro de texto temporal
+      const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+    }
+    setCopied(c.signature); setTimeout(() => setCopied(v => (v === c.signature ? null : v)), 2000);
+  };
   if (!data) return <Loading error={error} onRetry={reload} />;
   if (data.length === 0) return <Empty text="Sin errores en los últimos 90 días." />;
   return (
@@ -486,9 +497,10 @@ function Crashes({ need2fa, act }: Common & { act: ActFn }) {
           <p className="text-[11px] text-[var(--text-muted)]">{c.source === 'web' ? 'Web' : 'App'} · versiones {c.versions.join(', ') || '?'} · último {fmt(c.lastAt)}{c.device ? ` · ${c.device}` : ''}</p>
           <div className="flex gap-2">
             <button onClick={() => setOpen(open === c.signature ? null : c.signature)} className={btnLight}>{open === c.signature ? 'Ocultar detalle' : 'Ver detalle'}</button>
+            <button onClick={() => copy(c)} className={btnLight}>{copied === c.signature ? '¡Copiado!' : 'Copiar'}</button>
             <button onClick={() => act(`/admin/crashes/${c.signature}/resolve`, {}, reload)} className={btnDark}>Marcar arreglado</button>
           </div>
-          {open === c.signature && <pre className="text-[10px] bg-gray-50 rounded-xl p-3 whitespace-pre-wrap break-all max-h-64 overflow-auto">{c.trace}</pre>}
+          {open === c.signature && <pre className="text-[10px] bg-gray-50 rounded-xl p-3 whitespace-pre-wrap break-all max-h-64 overflow-auto select-text" style={{ userSelect: 'text', WebkitUserSelect: 'text' }}>{c.trace}</pre>}
         </div>
       ))}
     </>
